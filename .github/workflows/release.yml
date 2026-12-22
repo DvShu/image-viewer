@@ -1,0 +1,102 @@
+name: Publish Windows release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    name: Build Windows x64 ZIP
+    runs-on: windows-2025
+    permissions:
+      contents: read
+    outputs:
+      asset: ${{ steps.package.outputs.asset }}
+      prerelease: ${{ steps.package.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Validate release tag
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF_NAME -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?$') {
+            throw 'Expected a version tag such as v0.1.0 or v0.1.0-rc.1.'
+          }
+
+      - name: Install Rust MSVC toolchain
+        run: rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal
+
+      - name: Check tag against Cargo package version
+        shell: pwsh
+        run: |
+          $metadata = cargo +1.100.1-x86_64-pc-windows-msvc metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
+          $package = $metadata.packages | Where-Object name -CEQ 'image-viewer'
+          if ($null -eq $package -or "v$($package.version)" -cne $env:GITHUB_REF_NAME) {
+            throw "Tag $env:GITHUB_REF_NAME does not match the Cargo package version '$($package.version)'."
+          }
+
+      - name: Run tests
+        run: cargo +1.100.1-x86_64-pc-windows-msvc test --locked --target x86_64-pc-windows-msvc
+
+      - name: Build release executable
+        run: cargo +1.100.1-x86_64-pc-windows-msvc build --locked --release --target x86_64-pc-windows-msvc
+
+      - name: Package Windows executable
+        id: package
+        shell: pwsh
+        run: |
+          $asset = "image-viewer-$env:GITHUB_REF_NAME-windows-x64.zip"
+          ./scripts/package-windows.ps1 -OutputPath "dist/$asset"
+          "asset=$asset" >> $env:GITHUB_OUTPUT
+          "prerelease=$($env:GITHUB_REF_NAME.Contains('-').ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: dist/${{ steps.package.outputs.asset }}
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    name: Publish GitHub Release
+    needs: windows
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-x64
+          path: dist
+
+      - name: Create release and attach ZIP
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ASSET: ${{ needs.windows.outputs.asset }}
+          PRERELEASE: ${{ needs.windows.outputs.prerelease }}
+        run: |
+          flags=(--verify-tag --title "$GITHUB_REF_NAME")
+          notes="release-notes/$GITHUB_REF_NAME.md"
+          if [[ -f "$notes" ]]; then
+            flags+=(--notes-file "$notes")
+          else
+            flags+=(--generate-notes)
+          fi
+          if [[ "$PRERELEASE" == 'true' ]]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "$GITHUB_REF_NAME" "dist/$RELEASE_ASSET" --repo "$GITHUB_REPOSITORY" "${flags[@]}"

@@ -1,0 +1,11 @@
+[package]
+name = "image-viewer"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[dependencies]
+gpui-kit = "1.1.0"
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "tiff", "webp"] }
+smallvec = "1"
