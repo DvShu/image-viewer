@@ -13,12 +13,11 @@ concurrency:
 
 jobs:
   windows:
-    name: Build Windows x64 ZIP
+    name: Build Windows x64 installer and ZIP
     runs-on: windows-2025
     permissions:
       contents: read
     outputs:
-      asset: ${{ steps.package.outputs.asset }}
       prerelease: ${{ steps.package.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v4
@@ -56,13 +55,26 @@ jobs:
         run: |
           $asset = "image-viewer-$env:GITHUB_REF_NAME-windows-x64.zip"
           ./scripts/package-windows.ps1 -OutputPath "dist/$asset"
-          "asset=$asset" >> $env:GITHUB_OUTPUT
           "prerelease=$($env:GITHUB_REF_NAME.Contains('-').ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+
+      - name: Build Windows installer
+        shell: pwsh
+        run: |
+          $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
+          if (!$iscc) {
+            $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
+          }
+          if (!(Test-Path -LiteralPath $iscc -PathType Leaf)) { throw 'Inno Setup 6 is missing from the runner image.' }
+          & $iscc "/DAppVersion=$($env:GITHUB_REF_NAME.Substring(1))" installer/windows.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (!(Test-Path "dist/image-viewer-$env:GITHUB_REF_NAME-windows-x64-setup.exe")) { throw 'Installer output missing.' }
 
       - uses: actions/upload-artifact@v4
         with:
           name: windows-x64
-          path: dist/${{ steps.package.outputs.asset }}
+          path: |
+            dist/image-viewer-${{ github.ref_name }}-windows-x64-setup.exe
+            dist/image-viewer-${{ github.ref_name }}-windows-x64.zip
           if-no-files-found: error
           compression-level: 0
 
@@ -82,11 +94,10 @@ jobs:
           name: windows-x64
           path: dist
 
-      - name: Create release and attach ZIP
+      - name: Create release and attach Windows packages
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_ASSET: ${{ needs.windows.outputs.asset }}
           PRERELEASE: ${{ needs.windows.outputs.prerelease }}
         run: |
           flags=(--verify-tag --title "$GITHUB_REF_NAME")
@@ -99,4 +110,7 @@ jobs:
           if [[ "$PRERELEASE" == 'true' ]]; then
             flags+=(--prerelease)
           fi
-          gh release create "$GITHUB_REF_NAME" "dist/$RELEASE_ASSET" --repo "$GITHUB_REPOSITORY" "${flags[@]}"
+          gh release create "$GITHUB_REF_NAME" \
+            "dist/image-viewer-$GITHUB_REF_NAME-windows-x64-setup.exe#Windows x64 安装版" \
+            "dist/image-viewer-$GITHUB_REF_NAME-windows-x64.zip#Windows x64 免安装版" \
+            --repo "$GITHUB_REPOSITORY" "${flags[@]}"

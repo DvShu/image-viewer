@@ -86,7 +86,7 @@ impl Viewer {
                     CheckResult::UpToDate => ("当前已是最新版本。".to_owned(), None),
                     CheckResult::NoRelease => ("GitHub 上没有可见的正式发布。".to_owned(), None),
                     CheckResult::Unavailable => (
-                        "最新发布没有可用的 Windows x64 正式版 ZIP。".to_owned(),
+                        "最新发布没有可用的 Windows x64 正式版下载。".to_owned(),
                         None,
                     ),
                     CheckResult::RateLimited => {
@@ -131,7 +131,7 @@ impl Viewer {
                             div().flex().justify_end().child(
                                 Button::new("download-update")
                                     .primary()
-                                    .label("下载 Windows x64 ZIP")
+                                    .label(update.download_label())
                                     .on_click(move |_, _, cx| cx.open_url(&url)),
                             ),
                         );

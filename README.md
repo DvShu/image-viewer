@@ -29,7 +29,16 @@ git tag -a v0.1.0 -m "Release v0.1.0"
 git push origin v0.1.0
 ```
 
-GitHub Actions 会核对标签与 Cargo 包版本是否一致，随后运行测试并构建 **Windows x64（MSVC）** 的 release 版。Release 优先使用对应的发布说明文件，没有该文件才由 GitHub 生成说明。发布资产 `image-viewer-v0.1.0-windows-x64.zip` 解压后即可运行。手工发布预发布版时，Cargo 版本和标签均须包含同样的预发布后缀（例如 `0.1.0-rc.1` 和 `v0.1.0-rc.1`）。发布使用仓库自带的 `GITHUB_TOKEN`，不需要另配密钥。
+GitHub Actions 会核对标签与 Cargo 包版本是否一致，随后运行测试并构建 **Windows x64（MSVC）** 的 release 版。Release 优先使用对应的发布说明文件，没有该文件才由 GitHub 生成说明。后续发布同时包含 `image-viewer-v<版本号>-windows-x64-setup.exe`（安装版）和 `image-viewer-v<版本号>-windows-x64.zip`（免安装版，兼容旧版检查更新）。手工发布预发布版时，Cargo 版本和标签均须包含同样的预发布后缀（例如 `0.1.0-rc.1` 和 `v0.1.0-rc.1`）。发布使用仓库自带的 `GITHUB_TOKEN`，不需要另配密钥。
+
+安装版默认仅为当前用户安装，无需管理员权限，提供开始菜单快捷方式、可选桌面快捷方式和卸载入口。安装后可在 Windows「打开方式」中选择 Image Viewer，不会自动更改默认应用。安装包未配置代码签名。
+
+在本机验证打包时，先安装 Inno Setup 6.5 或更新版本，再从项目根目录运行以下命令（示例版本需与 Cargo 版本一致）：
+
+```powershell
+cargo build --locked --release --target x86_64-pc-windows-msvc
+& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DAppVersion=0.1.0 installer/windows.iss
+```
 
 ## 操作
 
@@ -44,7 +53,7 @@ GitHub Actions 会核对标签与 Cargo 包版本是否一致，随后运行测�
 
 支持 PNG、JPEG、WebP、GIF、BMP、TIFF、ICO。这个版本只显示静态画面，不播放动画、不浏览多页 TIFF，也不修改原文件。打开图片后，状态栏显示文件名、像素尺寸、缩放模式与目录位置。
 
-更新检查只在点击按钮后联网，直接查询 [GitHub Releases](https://github.com/DvShu/image-viewer/releases)，仅提示带有已上传 Windows x64 ZIP 的较新正式版本。点击下载会打开默认浏览器，不会自动安装或替换当前程序。
+更新检查只在点击按钮后联网，直接查询 [GitHub Releases](https://github.com/DvShu/image-viewer/releases)，仅提示有可用 Windows x64 下载的较新正式版本。优先提供安装版，没有安装版时回退到免安装 ZIP。点击下载会打开默认浏览器，不会自动安装或替换当前程序。
 
 ## 工程结构
 

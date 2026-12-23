@@ -23,14 +23,38 @@ pub(crate) enum CheckResult {
 pub(crate) struct Update {
     pub(crate) tag: String,
     pub(crate) notes: Option<String>,
+    package: Package,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Package {
+    Installer,
+    Portable,
+}
+
+impl Package {
+    fn asset_name(self, tag: &str) -> String {
+        let suffix = match self {
+            Self::Installer => "-setup.exe",
+            Self::Portable => ".zip",
+        };
+        format!("image-viewer-{tag}-windows-x64{suffix}")
+    }
 }
 
 impl Update {
+    pub(crate) fn download_label(&self) -> &'static str {
+        match self.package {
+            Package::Installer => "下载 Windows x64 安装版",
+            Package::Portable => "下载 Windows x64 免安装版",
+        }
+    }
+
     pub(crate) fn download_url(&self) -> String {
         format!(
             "{RELEASES_URL}/download/{}/{}",
             self.tag,
-            asset_name(&self.tag)
+            self.package.asset_name(&self.tag)
         )
     }
 }
@@ -94,10 +118,6 @@ fn lookup() -> Option<CheckResult> {
     Some(evaluate(serde_json::from_slice(&body).ok()?, &current))
 }
 
-fn asset_name(tag: &str) -> String {
-    format!("image-viewer-{tag}-windows-x64.zip")
-}
-
 fn evaluate(release: Release, current: &Version) -> CheckResult {
     let Some(version) = release
         .tag_name
@@ -113,19 +133,28 @@ fn evaluate(release: Release, current: &Version) -> CheckResult {
         || !release
             .published_at
             .is_some_and(|date| !date.trim().is_empty())
-        || !release
-            .assets
-            .iter()
-            .any(|asset| asset.state == "uploaded" && asset.name == asset_name(&release.tag_name))
     {
         return CheckResult::Unavailable;
     }
 
+    let Some(package) = [Package::Installer, Package::Portable]
+        .into_iter()
+        .find(|package| {
+            let name = package.asset_name(&release.tag_name);
+            release
+                .assets
+                .iter()
+                .any(|asset| asset.state == "uploaded" && asset.name == name)
+        })
+    else {
+        return CheckResult::Unavailable;
+    };
     if !version.cmp_precedence(current).is_gt() {
         return CheckResult::UpToDate;
     }
     CheckResult::Available(Update {
         tag: release.tag_name,
+        package,
         notes: release.body.and_then(|notes| {
             let mut chars = notes.trim().chars();
             let mut preview: String = chars.by_ref().take(12_000).collect();
@@ -145,9 +174,34 @@ mod tests {
         serde_json::from_value(serde_json::json!({
             "tag_name": tag, "draft": false, "prerelease": false,
             "published_at": "2026-12-23T00:00:00Z", "body": "  修复预览问题  ",
-            "assets": [{"name": asset_name(tag), "state": "uploaded"}]
+            "assets": [{"name": Package::Portable.asset_name(tag), "state": "uploaded"}]
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn prefers_an_uploaded_installer_and_falls_back_to_zip() {
+        let tag = "v0.10.0";
+        let mut release = release(tag);
+        let installer = Package::Installer.asset_name(tag);
+        release.assets.push(Asset {
+            name: installer.clone(),
+            state: "uploaded".into(),
+        });
+        let CheckResult::Available(update) = evaluate(release, &Version::new(0, 9, 0)) else {
+            panic!("expected an update");
+        };
+        assert!(update.download_url().ends_with(&installer));
+        assert_eq!(update.download_label(), "下载 Windows x64 安装版");
+        let mut pending = self::release(tag);
+        pending.assets.push(Asset {
+            name: installer,
+            state: "new".into(),
+        });
+        let CheckResult::Available(update) = evaluate(pending, &Version::new(0, 9, 0)) else {
+            panic!("expected a portable fallback");
+        };
+        assert!(update.download_url().ends_with(".zip"));
     }
 
     #[test]
