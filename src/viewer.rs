@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use gpui_kit::component::{
-    ActiveTheme, Disableable, Sizable,
+    ActiveTheme, Disableable, Sizable, WindowExt,
     button::{Button, ButtonVariants},
     label::Label,
 };
@@ -10,6 +10,7 @@ use gpui_kit::*;
 use crate::{
     catalog::{Catalog, absolute_path, file_name},
     picture::{Picture, decode},
+    updates::{self, CURRENT_VERSION, CheckResult},
 };
 
 #[derive(Default)]
@@ -35,6 +36,7 @@ pub(crate) struct Viewer {
     zoom: Zoom,
     request: u64,
     choosing_path: bool,
+    checking_update: bool,
     dialog_error: Option<String>,
 }
 
@@ -54,12 +56,91 @@ impl Viewer {
             zoom: Zoom::Fit,
             request: 0,
             choosing_path: false,
+            checking_update: false,
             dialog_error: None,
         };
         if let Some(path) = initial {
             viewer.load(path, true, cx);
         }
         viewer
+    }
+
+    fn check_for_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.checking_update {
+            return;
+        }
+        self.checking_update = true;
+        cx.notify();
+
+        let check = cx.background_spawn(async { updates::check() });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = check.await;
+            let _ = this.update_in(cx, |viewer, window, cx| {
+                viewer.checking_update = false;
+                cx.notify();
+
+                let (message, update) = match result {
+                    CheckResult::Available(update) => {
+                        (format!("发现新版本 {}", update.tag), Some(update))
+                    }
+                    CheckResult::UpToDate => ("当前已是最新版本。".to_owned(), None),
+                    CheckResult::NoRelease => ("GitHub 上没有可见的正式发布。".to_owned(), None),
+                    CheckResult::Unavailable => (
+                        "最新发布没有可用的 Windows x64 正式版 ZIP。".to_owned(),
+                        None,
+                    ),
+                    CheckResult::RateLimited => {
+                        ("已达到 GitHub 查询频率上限，请稍后重试。".to_owned(), None)
+                    }
+                    CheckResult::Failed => {
+                        ("无法检查更新，请检查网络连接或稍后重试。".to_owned(), None)
+                    }
+                };
+                window.open_dialog(cx, move |dialog, _, cx| {
+                    let mut content = div()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .child(Label::new(message.clone()))
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(format!("当前版本：v{CURRENT_VERSION}")),
+                        );
+                    if let Some(update) = &update {
+                        content = content.child(
+                            div()
+                                .id("release-notes")
+                                .max_h(px(220.))
+                                .overflow_y_scroll()
+                                .border_1()
+                                .border_color(cx.theme().border)
+                                .rounded_md()
+                                .p_3()
+                                .text_sm()
+                                .child(
+                                    update
+                                        .notes
+                                        .clone()
+                                        .unwrap_or_else(|| "此版本没有更新说明。".into()),
+                                ),
+                        );
+                        let url = update.download_url();
+                        content = content.child(
+                            div().flex().justify_end().child(
+                                Button::new("download-update")
+                                    .primary()
+                                    .label("下载 Windows x64 ZIP")
+                                    .on_click(move |_, _, cx| cx.open_url(&url)),
+                            ),
+                        );
+                    }
+                    dialog.title("检查更新").w(px(480.)).child(content)
+                });
+            });
+        })
+        .detach();
     }
 
     fn choose_file(&mut self, cx: &mut Context<Self>) {
@@ -397,7 +478,20 @@ impl Render for Viewer {
                             .child(self.dialog_error.clone().unwrap_or(name)),
                     )
                     .child(details)
-                    .child(position),
+                    .child(position)
+                    .child(
+                        Button::new("check-updates")
+                            .small()
+                            .label(if self.checking_update {
+                                "检查中…"
+                            } else {
+                                "检查更新"
+                            })
+                            .disabled(self.checking_update)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.check_for_updates(window, cx)
+                            })),
+                    ),
             )
     }
 }

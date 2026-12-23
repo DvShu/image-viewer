@@ -8,4 +8,11 @@ publish = false
 [dependencies]
 gpui-kit = "1.1.0"
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "tiff", "webp"] }
+reqwest = { version = "0.12.28", default-features = false, features = ["blocking", "rustls-tls"] }
+semver = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 smallvec = "1"
+
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3.0.12"

@@ -1,5 +1,6 @@
 mod catalog;
 mod picture;
+mod updates;
 mod viewer;
 
 use std::path::PathBuf;

@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="title">
+  <title id="title">图片查看器 Logo</title>
+  <defs>
+    <linearGradient id="tile" gradientUnits="userSpaceOnUse" x1="6" y1="6" x2="122" y2="122">
+      <stop stop-color="#25478A"/>
+      <stop offset="1" stop-color="#101B3D"/>
+    </linearGradient>
+  </defs>
+  <rect x="6" y="6" width="116" height="116" rx="28" fill="url(#tile)"/>
+  <g fill="none" stroke="#83F1CF" stroke-width="7" stroke-linecap="round" stroke-linejoin="round">
+    <polyline points="29,48 29,29 48,29"/>
+    <polyline points="80,99 99,99 99,80"/>
+  </g>
+  <circle cx="79" cy="48" r="7" fill="#83F1CF"/>
+  <polygon points="34,83 53,57 66,73 75,63 92,83" fill="#F3F7FF"/>
+</svg>

@@ -1,5 +1,7 @@
 # 图片查看器
 
+![图片查看器 Logo](assets/logo.svg)
+
 原生桌面图片查看器的 Rust 开发工程。界面通过 [GPUI Kit](https://docs.rs/gpui-kit/1.1.0/gpui_kit/) 使用 GPUI 及现成的按钮、标签和主题组件；本地图片由 `image` 解码。不需要 WebView，也不会上传图片。
 
 ## 开发运行
@@ -38,14 +40,19 @@ GitHub Actions 会核对标签与 Cargo 包版本是否一致，随后运行测�
 | 缩放 | `-` / `+`，固定比例范围 25%–400%；放大后可滚动查看 |
 | 适应窗口 / 100% | `0` / `1`；固定缩放比例按逻辑像素计算 |
 | 进入 / 退出全屏 | `F11` 或工具栏按钮 |
+| 检查更新 | 点击右下角「检查更新」，查看当前版本、更新说明和下载入口 |
 
 支持 PNG、JPEG、WebP、GIF、BMP、TIFF、ICO。这个版本只显示静态画面，不播放动画、不浏览多页 TIFF，也不修改原文件。打开图片后，状态栏显示文件名、像素尺寸、缩放模式与目录位置。
 
+更新检查只在点击按钮后联网，直接查询 [GitHub Releases](https://github.com/DvShu/image-viewer/releases)，仅提示带有已上传 Windows x64 ZIP 的较新正式版本。点击下载会打开默认浏览器，不会自动安装或替换当前程序。
+
 ## 工程结构
 
+- [`assets/logo.svg`](assets/logo.svg)：Logo 矢量原稿；Windows 构建会将 [`assets/logo.ico`](assets/logo.ico) 嵌入可执行文件。
 - [`src/main.rs`](src/main.rs)：应用入口和窗口初始化。
 - [`src/viewer.rs`](src/viewer.rs)：界面、文件选择、拖放与快捷键。解码使用 GPUI 后台执行器；快速切换时忽略过期结果。
 - [`src/catalog.rs`](src/catalog.rs)：同目录图片索引、扩展名筛选及导航测试。
 - [`src/picture.rs`](src/picture.rs)：图片解码、方向修正和 GPUI 像素格式转换。
+- [`src/updates.rs`](src/updates.rs)：GitHub Release 查询、版本比较和发布资产校验。
 
 手工验收建议：尝试打开一张带透明通道的 PNG；用左右键浏览同目录的 JPEG；放大后检查滚动与适应窗口；打开一个损坏的图片文件，确认错误可见且仍可继续打开其他图片。
