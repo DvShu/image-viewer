@@ -1,15 +1,18 @@
 use std::path::PathBuf;
 
 use gpui_kit::component::{
-    ActiveTheme, Disableable, Sizable, WindowExt,
+    ActiveTheme, Disableable, Selectable, Sizable, WindowExt,
     button::{Button, ButtonVariants},
     label::Label,
 };
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::{
     catalog::{Catalog, absolute_path, file_name},
+    i18n::{LanguagePreference, app_name, tr},
     picture::{Picture, decode},
+    settings::{Appearance, save_language},
     updates::{self, CURRENT_VERSION, CheckResult},
 };
 
@@ -37,7 +40,9 @@ pub(crate) struct Viewer {
     request: u64,
     choosing_path: bool,
     checking_update: bool,
+    settings_error: Option<String>,
     dialog_error: Option<String>,
+    _appearance_observer: Subscription,
 }
 
 impl Viewer {
@@ -48,6 +53,14 @@ impl Viewer {
     ) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        let appearance = *cx.global::<Appearance>();
+        appearance.apply(window, cx);
+        let appearance_observer = window.observe_window_appearance(|window, cx| {
+            let mode = *cx.global::<Appearance>();
+            if mode == Appearance::System {
+                mode.apply(window, cx);
+            }
+        });
         let mut viewer = Self {
             focus,
             catalog: Catalog::default(),
@@ -57,12 +70,86 @@ impl Viewer {
             request: 0,
             choosing_path: false,
             checking_update: false,
+            settings_error: None,
             dialog_error: None,
+            _appearance_observer: appearance_observer,
         };
         if let Some(path) = initial {
             viewer.load(path, true, cx);
         }
         viewer
+    }
+
+    fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let viewer = cx.weak_entity();
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let mode = *cx.global::<Appearance>();
+            let entity = viewer.upgrade();
+            let state = entity.as_ref().map(|entity| entity.read(cx));
+            let checking = state.is_some_and(|state| state.checking_update);
+            let error = state.and_then(|state| state.settings_error.clone());
+            let update_view = viewer.clone();
+            let association = div().flex().flex_col().gap_2()
+                .child(Label::new(tr("文件关联", "檔案關聯", "File associations")))
+                .child(div().text_sm().text_color(cx.theme().muted_foreground).child(if cfg!(windows) {
+                    tr("安装版会注册到图片的「打开方式」。要设为默认，请在 Windows 中按文件类型选择 Image Viewer。", "安裝版會加入圖片的「開啟方式」。若要設為預設，請在 Windows 中依檔案類型選擇 Image Viewer。", "The installer adds Image Viewer to Open with. Choose it as the default for each file type in Windows Settings.")
+                } else {
+                    tr("请在系统的文件管理器中选择默认打开应用。", "請在系統的檔案管理員中選擇預設開啟程式。", "Choose the default app in your system file manager.")
+                }))
+                .when(cfg!(windows), |section| section.child(
+                    div().child(Button::new("default-apps").small().label(tr("打开 Windows 默认应用设置", "開啟 Windows 預設應用程式設定", "Open Windows default apps"))
+                        .on_click(|_, _, cx| cx.open_url("ms-settings:defaultapps"))),
+                ));
+
+            dialog.title(tr("设置", "設定", "Settings")).w(px(540.)).child(
+                div().flex().flex_col().gap_4()
+                    .child(div().flex().flex_col().gap_2()
+                        .child(Label::new(tr("外观", "外觀", "Appearance")))
+                        .child(div().flex().gap_2().children(Appearance::options().map(|(option, id, label)| {
+                            let viewer = viewer.clone();
+                            Button::new(id).small().label(label).selected(mode == option)
+                                .on_click(move |_, window, cx| {
+                                    let _ = viewer.update(cx, |state, cx| {
+                                        state.settings_error = option.save().err().map(|error| format!("{}: {error}", tr("无法保存外观偏好", "無法儲存外觀偏好", "Could not save appearance preference")));
+                                        cx.set_global(option);
+                                        option.apply(window, cx);
+                                        cx.notify();
+                                    });
+                                })
+                        })))
+                    )
+                    .child(div().flex().flex_col().gap_2()
+                        .child(Label::new(tr("界面语言", "介面語言", "Display language")))
+                        .child(div().flex().gap_2().children(LanguagePreference::options().map(|(option, id, label)| {
+                            let viewer = viewer.clone();
+                            Button::new(id).small().label(label).selected(LanguagePreference::current() == option)
+                                .on_click(move |_, window, cx| {
+                                    let _ = viewer.update(cx, |state, cx| {
+                                        option.apply();
+                                        state.settings_error = save_language(option).err().map(|error| format!("{}: {error}", tr("无法保存语言偏好", "無法儲存語言偏好", "Could not save language preference")));
+                                        window.set_window_title(app_name());
+                                        window.refresh();
+                                        cx.notify();
+                                    });
+                                })
+                        }))))
+                    .when_some(error, |content, error| content.child(div().text_sm().text_color(cx.theme().danger).child(error)))
+                    .child(association)
+                    .child(div().flex().flex_col().gap_2()
+                        .child(Label::new(tr("关于", "關於", "About")))
+                        .child(div().text_sm().text_color(cx.theme().muted_foreground)
+                            .child(format!("{} · v{CURRENT_VERSION}", app_name())))
+                        .child(div().flex().gap_2()
+                            .child(Button::new("settings-updates").small()
+                                .label(if checking { tr("检查中…", "檢查中…", "Checking…") } else { tr("检查更新", "檢查更新", "Check for updates") }).disabled(checking)
+                                .on_click(move |_, window, cx| {
+                                    let _ = update_view.update(cx, |state, cx| state.check_for_updates(window, cx));
+                                    window.refresh();
+                                }))
+                            .child(Button::new("project-home").small().label(tr("项目主页", "專案首頁", "Project home"))
+                                .on_click(|_, _, cx| cx.open_url("https://github.com/DvShu/image-viewer"))))),
+            )
+        });
     }
 
     fn check_for_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -81,19 +168,19 @@ impl Viewer {
 
                 let (message, update) = match result {
                     CheckResult::Available(update) => {
-                        (format!("发现新版本 {}", update.tag), Some(update))
+                        (format!("{} {}", tr("发现新版本", "發現新版本", "New version available:"), update.tag), Some(update))
                     }
-                    CheckResult::UpToDate => ("当前已是最新版本。".to_owned(), None),
-                    CheckResult::NoRelease => ("GitHub 上没有可见的正式发布。".to_owned(), None),
+                    CheckResult::UpToDate => (tr("当前已是最新版本。", "目前已是最新版本。", "You’re up to date.").to_owned(), None),
+                    CheckResult::NoRelease => (tr("GitHub 上没有可见的正式发布。", "GitHub 上沒有可見的正式版本。", "No stable releases are available on GitHub.").to_owned(), None),
                     CheckResult::Unavailable => (
-                        "最新发布没有可用的 Windows x64 正式版下载。".to_owned(),
+                        tr("最新发布没有可用的 Windows x64 正式版下载。", "最新版本沒有可用的 Windows x64 正式版下載。", "The latest release has no Windows x64 download.").to_owned(),
                         None,
                     ),
                     CheckResult::RateLimited => {
-                        ("已达到 GitHub 查询频率上限，请稍后重试。".to_owned(), None)
+                        (tr("已达到 GitHub 查询频率上限，请稍后重试。", "已達 GitHub 查詢頻率上限，請稍後重試。", "GitHub’s request limit was reached. Try again later.").to_owned(), None)
                     }
                     CheckResult::Failed => {
-                        ("无法检查更新，请检查网络连接或稍后重试。".to_owned(), None)
+                        (tr("无法检查更新，请检查网络连接或稍后重试。", "無法檢查更新，請確認網路連線或稍後重試。", "Could not check for updates. Check your connection or try again later.").to_owned(), None)
                     }
                 };
                 window.open_dialog(cx, move |dialog, _, cx| {
@@ -106,7 +193,7 @@ impl Viewer {
                             div()
                                 .text_sm()
                                 .text_color(cx.theme().muted_foreground)
-                                .child(format!("当前版本：v{CURRENT_VERSION}")),
+                                .child(format!("{} v{CURRENT_VERSION}", tr("当前版本：", "目前版本：", "Current version:"))),
                         );
                     if let Some(update) = &update {
                         content = content.child(
@@ -123,7 +210,7 @@ impl Viewer {
                                     update
                                         .notes
                                         .clone()
-                                        .unwrap_or_else(|| "此版本没有更新说明。".into()),
+                                        .unwrap_or_else(|| tr("此版本没有更新说明。", "此版本沒有更新說明。", "No release notes are available.").into()),
                                 ),
                         );
                         let url = update.download_url();
@@ -136,7 +223,7 @@ impl Viewer {
                             ),
                         );
                     }
-                    dialog.title("检查更新").w(px(480.)).child(content)
+                    dialog.title(tr("检查更新", "檢查更新", "Check for updates")).w(px(480.)).child(content)
                 });
             });
         })
@@ -154,7 +241,7 @@ impl Viewer {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("打开图片".into()),
+            prompt: Some(tr("打开图片", "開啟圖片", "Open image").into()),
         });
         cx.spawn(async move |this, cx| {
             let result = prompt.await;
@@ -168,10 +255,24 @@ impl Viewer {
                     }
                     Ok(Ok(None)) => {}
                     Ok(Err(error)) => {
-                        viewer.dialog_error = Some(format!("无法打开文件选择器：{error}"))
+                        viewer.dialog_error = Some(format!(
+                            "{}: {error}",
+                            tr(
+                                "无法打开文件选择器",
+                                "無法開啟檔案選擇器",
+                                "Could not open the file picker"
+                            )
+                        ))
                     }
                     Err(error) => {
-                        viewer.dialog_error = Some(format!("未收到文件选择结果：{error}"))
+                        viewer.dialog_error = Some(format!(
+                            "{}: {error}",
+                            tr(
+                                "未收到文件选择结果",
+                                "未收到檔案選擇結果",
+                                "Could not get the selected file"
+                            )
+                        ))
                     }
                 }
                 cx.notify();
@@ -217,7 +318,10 @@ impl Viewer {
                 }
                 viewer.display = match decoded {
                     Ok(image) => DisplayState::Ready(image),
-                    Err(error) => DisplayState::Error(format!("无法读取图片：{error}")),
+                    Err(error) => DisplayState::Error(format!(
+                        "{}: {error}",
+                        tr("无法读取图片", "無法讀取圖片", "Could not read image")
+                    )),
                 };
                 cx.notify();
             });
@@ -271,14 +375,35 @@ impl Viewer {
 
     fn preview(&self, cx: &Context<Self>) -> AnyElement {
         let panel = div().size_full().flex().items_center().justify_center();
+        let checkerboard = || {
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .flex_col()
+                .children((0..16).map(|row| {
+                    div().flex_1().flex().children((0..16).map(move |column| {
+                        let color = if (row + column) % 2 == 0 {
+                            rgb(0xF0F0F0)
+                        } else {
+                            rgb(0xC8C8C8)
+                        };
+                        div().flex_1().bg(color)
+                    }))
+                }))
+        };
         match &self.display {
             DisplayState::Ready(picture) => match self.zoom {
                 Zoom::Fit => panel
                     .p_4()
                     .child(
-                        img(picture.image.clone())
-                            .size_full()
-                            .object_fit(ObjectFit::Contain),
+                        div().relative().size_full().child(checkerboard()).child(
+                            img(picture.image.clone())
+                                .absolute()
+                                .inset_0()
+                                .size_full()
+                                .object_fit(ObjectFit::Contain),
+                        ),
                     )
                     .into_any_element(),
                 Zoom::Percent(percent) => {
@@ -298,16 +423,32 @@ impl Viewer {
                                 .items_center()
                                 .justify_center()
                                 .child(
-                                    img(picture.image.clone())
+                                    div()
+                                        .relative()
                                         .w(width)
                                         .h(height)
-                                        .flex_shrink_0(),
+                                        .flex_shrink_0()
+                                        .child(checkerboard())
+                                        .child(
+                                            img(picture.image.clone())
+                                                .absolute()
+                                                .inset_0()
+                                                .w(width)
+                                                .h(height)
+                                                .flex_shrink_0(),
+                                        ),
                                 ),
                         )
                         .into_any_element()
                 }
             },
-            DisplayState::Loading => panel.child(Label::new("正在加载图片…")).into_any_element(),
+            DisplayState::Loading => panel
+                .child(Label::new(tr(
+                    "正在加载图片…",
+                    "正在載入圖片…",
+                    "Loading image…",
+                )))
+                .into_any_element(),
             DisplayState::Error(message) => panel
                 .p_6()
                 .child(
@@ -324,12 +465,11 @@ impl Viewer {
                         .flex_col()
                         .items_center()
                         .gap_2()
-                        .child(
-                            div()
-                                .text_lg()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child("打开或拖入一张图片"),
-                        )
+                        .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(tr(
+                            "打开或拖入一张图片",
+                            "開啟或拖入一張圖片",
+                            "Open or drop an image",
+                        )))
                         .child(
                             div()
                                 .text_sm()
@@ -349,7 +489,7 @@ impl Render for Viewer {
             .path
             .as_deref()
             .map(file_name)
-            .unwrap_or_else(|| "未打开图片".into());
+            .unwrap_or_else(|| tr("未打开图片", "尚未開啟圖片", "No image open").into());
         let position = self
             .catalog
             .position()
@@ -357,7 +497,7 @@ impl Render for Viewer {
         let details = match (&self.display, self.zoom) {
             (DisplayState::Ready(picture), zoom) => {
                 let zoom = match zoom {
-                    Zoom::Fit => "适应窗口".into(),
+                    Zoom::Fit => tr("适应窗口", "符合視窗", "Fit to window").into(),
                     Zoom::Percent(percent) => format!("{percent}%"),
                 };
                 format!("{} × {} px   ·   {zoom}", picture.width, picture.height)
@@ -393,21 +533,21 @@ impl Render for Viewer {
                         Button::new("open")
                             .small()
                             .primary()
-                            .label("打开图片")
+                            .label(tr("打开图片", "開啟圖片", "Open image"))
                             .disabled(self.choosing_path)
                             .on_click(cx.listener(|this, _, _, cx| this.choose_file(cx))),
                     )
                     .child(
                         Button::new("prev")
                             .small()
-                            .label("上一张")
+                            .label(tr("上一张", "上一張", "Previous"))
                             .disabled(!self.catalog.can_step(-1))
                             .on_click(cx.listener(|this, _, _, cx| this.step(-1, cx))),
                     )
                     .child(
                         Button::new("next")
                             .small()
-                            .label("下一张")
+                            .label(tr("下一张", "下一張", "Next"))
                             .disabled(!self.catalog.can_step(1))
                             .on_click(cx.listener(|this, _, _, cx| this.step(1, cx))),
                     )
@@ -438,14 +578,14 @@ impl Render for Viewer {
                     .child(
                         Button::new("fit")
                             .small()
-                            .label("适应窗口")
+                            .label(tr("适应窗口", "符合視窗", "Fit to window"))
                             .disabled(!ready)
                             .on_click(cx.listener(|this, _, _, cx| this.set_zoom(Zoom::Fit, cx))),
                     )
                     .child(
                         Button::new("fullscreen")
                             .small()
-                            .label("全屏")
+                            .label(tr("全屏", "全螢幕", "Fullscreen"))
                             .on_click(|_, window, _| window.toggle_fullscreen()),
                     ),
             )
@@ -480,17 +620,12 @@ impl Render for Viewer {
                     .child(details)
                     .child(position)
                     .child(
-                        Button::new("check-updates")
+                        Button::new("settings")
                             .small()
-                            .label(if self.checking_update {
-                                "检查中…"
-                            } else {
-                                "检查更新"
-                            })
-                            .disabled(self.checking_update)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.check_for_updates(window, cx)
-                            })),
+                            .label(tr("设置", "設定", "Settings"))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
+                            ),
                     ),
             )
     }

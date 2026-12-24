@@ -20,6 +20,15 @@ OutputBaseFilename=image-viewer-v{#AppVersion}-windows-x64-setup
 Compression=lzma2
 SolidCompression=yes
 ChangesAssociations=yes
+LanguageDetectionMethod=uilanguage
+ShowLanguageDialog=no
+UsePreviousLanguage=no
+
+[Languages]
+; Inno Setup falls back to the first language for unmatched Windows UI languages.
+Name: "english"; MessagesFile: "compiler:Default.isl"
+Name: "chinesesimplified"; MessagesFile: "languages\ChineseSimplified.isl"
+Name: "chinesetraditional"; MessagesFile: "languages\ChineseTraditional.isl"
 
 [Files]
 Source: "..\target\x86_64-pc-windows-msvc\release\image-viewer.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -29,10 +38,25 @@ Name: "{userprograms}\Image Viewer"; Filename: "{app}\image-viewer.exe"
 Name: "{userdesktop}\Image Viewer"; Filename: "{app}\image-viewer.exe"; Tasks: desktopicon
 
 [Tasks]
-Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
+
+[Run]
+Filename: "{app}\image-viewer.exe"; Description: "{cm:LaunchProgram,Image Viewer}"; Flags: postinstall nowait skipifsilent
 
 [Registry]
-; Register only an Open With candidate. Do not change the user's default app.
+; Advertise supported types without changing the user's default app.
+Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "DvShu.ImageViewer"; ValueData: "Software\DvShu\ImageViewer\Capabilities"; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\DvShu\ImageViewer\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "Image Viewer"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\DvShu\ImageViewer\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "View local images"
+Root: HKCU; Subkey: "Software\DvShu\ImageViewer\Capabilities\FileAssociations"; ValueType: string; ValueName: ".png"; ValueData: "DvShu.ImageViewer.Image"
+Root: HKCU; Subkey: "Software\DvShu\ImageViewer\Capabilities\FileAssociations"; ValueType: string; ValueName: ".jpg"; ValueData: "DvShu.ImageViewer.Image"
+Root: HKCU; Subkey: "Software\DvShu\ImageViewer\Capabilities\FileAssociations"; ValueType: string; ValueName: ".jpeg"; ValueData: "DvShu.ImageViewer.Image"
+Root: HKCU; Subkey: "Software\DvShu\ImageViewer\Capabilities\FileAssociations"; ValueType: string; ValueName: ".webp"; ValueData: "DvShu.ImageViewer.Image"
+Root: HKCU; Subkey: "Software\DvShu\ImageViewer\Capabilities\FileAssociations"; ValueType: string; ValueName: ".gif"; ValueData: "DvShu.ImageViewer.Image"
+Root: HKCU; Subkey: "Software\DvShu\ImageViewer\Capabilities\FileAssociations"; ValueType: string; ValueName: ".bmp"; ValueData: "DvShu.ImageViewer.Image"
+Root: HKCU; Subkey: "Software\DvShu\ImageViewer\Capabilities\FileAssociations"; ValueType: string; ValueName: ".tif"; ValueData: "DvShu.ImageViewer.Image"
+Root: HKCU; Subkey: "Software\DvShu\ImageViewer\Capabilities\FileAssociations"; ValueType: string; ValueName: ".tiff"; ValueData: "DvShu.ImageViewer.Image"
+Root: HKCU; Subkey: "Software\DvShu\ImageViewer\Capabilities\FileAssociations"; ValueType: string; ValueName: ".ico"; ValueData: "DvShu.ImageViewer.Image"
 Root: HKCU; Subkey: "Software\Classes\DvShu.ImageViewer.Image"; ValueType: string; ValueData: "Image Viewer image"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\DvShu.ImageViewer.Image\DefaultIcon"; ValueType: string; ValueData: "{app}\image-viewer.exe,0"
 Root: HKCU; Subkey: "Software\Classes\DvShu.ImageViewer.Image\shell\open\command"; ValueType: string; ValueData: """{app}\image-viewer.exe"" ""%1"""

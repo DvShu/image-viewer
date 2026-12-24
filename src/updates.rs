@@ -4,6 +4,8 @@ use reqwest::{StatusCode, blocking::Client, redirect::Policy};
 use semver::Version;
 use serde::Deserialize;
 
+use crate::i18n::tr;
+
 pub(crate) const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 const API_URL: &str = "https://api.github.com/repos/DvShu/image-viewer/releases/latest";
 const RELEASES_URL: &str = "https://github.com/DvShu/image-viewer/releases";
@@ -45,8 +47,16 @@ impl Package {
 impl Update {
     pub(crate) fn download_label(&self) -> &'static str {
         match self.package {
-            Package::Installer => "下载 Windows x64 安装版",
-            Package::Portable => "下载 Windows x64 免安装版",
+            Package::Installer => tr(
+                "下载 Windows x64 安装版",
+                "下載 Windows x64 安裝版",
+                "Download Windows x64 Setup",
+            ),
+            Package::Portable => tr(
+                "下载 Windows x64 免安装版",
+                "下載 Windows x64 免安裝版",
+                "Download Windows x64 Portable",
+            ),
         }
     }
 
@@ -159,7 +169,11 @@ fn evaluate(release: Release, current: &Version) -> CheckResult {
             let mut chars = notes.trim().chars();
             let mut preview: String = chars.by_ref().take(12_000).collect();
             if chars.next().is_some() {
-                preview.push_str("\n…（更新说明已截断）");
+                preview.push_str(tr(
+                    "\n…（更新说明已截断）",
+                    "\n…（更新說明已截短）",
+                    "\n… (release notes truncated)",
+                ));
             }
             (!preview.is_empty()).then_some(preview)
         }),
@@ -192,7 +206,7 @@ mod tests {
             panic!("expected an update");
         };
         assert!(update.download_url().ends_with(&installer));
-        assert_eq!(update.download_label(), "下载 Windows x64 安装版");
+        assert!(matches!(update.package, Package::Installer));
         let mut pending = self::release(tag);
         pending.assets.push(Asset {
             name: installer,
