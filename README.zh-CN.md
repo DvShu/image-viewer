@@ -68,7 +68,7 @@ $version = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-J
 & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$version" installer/windows.iss
 ```
 
-[发布工作流](.github/workflows/release.yml) 由 `vX.Y.Z` 等带注释的版本标签触发，会核对 Cargo 版本、运行测试，并发布安装版与免安装 ZIP。将完整更新说明写入标签注释，GitHub Release 和应用内的更新提示会显示这份说明。`release-notes/` 仅保留历史记录。具体步骤见[项目发布约定](AGENTS.md)。
+[发布工作流](.github/workflows/release.yml) 由 `vX.Y.Z` 等带注释的版本标签触发，会核对 Cargo 版本、运行测试，并发布安装版与免安装 ZIP。将完整更新说明写入标签注释，GitHub Release 和应用内的更新提示会显示这份说明。具体步骤见[项目发布约定](AGENTS.md)。
 
 ## 工程结构
 

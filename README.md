@@ -68,7 +68,7 @@ $version = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-J
 & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$version" installer/windows.iss
 ```
 
-The [release workflow](.github/workflows/release.yml) runs on annotated tags such as `vX.Y.Z`, checks the Cargo version, runs tests, and publishes both the setup executable and portable ZIP. Put the full release notes in the tag annotation. GitHub Releases and the in-app update dialog display those notes. The `release-notes/` directory contains historical notes only. See the [release conventions](AGENTS.md) for details.
+The [release workflow](.github/workflows/release.yml) runs on annotated tags such as `vX.Y.Z`, checks the Cargo version, runs tests, and publishes both the setup executable and portable ZIP. Put the full release notes in the tag annotation. GitHub Releases and the in-app update dialog display those notes. See the [release conventions](AGENTS.md) for details.
 
 ## Source layout
 
