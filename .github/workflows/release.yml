@@ -87,7 +87,27 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          # Fetch the tag object itself so gh can read its annotation.
+          ref: ${{ github.ref }}
           persist-credentials: false
+
+      - name: Verify annotated release tag
+        shell: bash
+        run: |
+          if [[ "$(git cat-file -t "$GITHUB_REF")" != tag ]]; then
+            echo "::error::Use an annotated tag with the release notes as its message."
+            exit 1
+          fi
+          built_commit=$(git rev-parse --verify "$GITHUB_SHA^{commit}")
+          if [[ "$(git rev-parse --verify "$GITHUB_REF^{commit}")" != "$built_commit" ]]; then
+            echo "::error::The release tag no longer points to the build commit."
+            exit 1
+          fi
+          notes=$(git tag --list "$GITHUB_REF_NAME" --format='%(contents)')
+          if [[ ! "$notes" =~ [^[:space:]] ]]; then
+            echo "::error::The tag annotation must contain release notes."
+            exit 1
+          fi
 
       - uses: actions/download-artifact@v4
         with:
@@ -100,17 +120,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PRERELEASE: ${{ needs.windows.outputs.prerelease }}
         run: |
-          flags=(--verify-tag --title "$GITHUB_REF_NAME")
-          notes="release-notes/$GITHUB_REF_NAME.md"
-          if [[ -f "$notes" ]]; then
-            flags+=(--notes-file "$notes")
-          else
-            flags+=(--generate-notes)
-          fi
+          flags=(--verify-tag --title "$GITHUB_REF_NAME" --notes-from-tag)
           if [[ "$PRERELEASE" == 'true' ]]; then
             flags+=(--prerelease)
           fi
           gh release create "$GITHUB_REF_NAME" \
-            "dist/image-viewer-$GITHUB_REF_NAME-windows-x64-setup.exe#Windows x64 Setup" \
-            "dist/image-viewer-$GITHUB_REF_NAME-windows-x64.zip#Windows x64 Portable" \
-            --repo "$GITHUB_REPOSITORY" "${flags[@]}"
+            "dist/image-viewer-$GITHUB_REF_NAME-windows-x64-setup.exe#windows-x64-setup" \
+            "dist/image-viewer-$GITHUB_REF_NAME-windows-x64.zip#windows-x64-portable" \
+            "${flags[@]}"

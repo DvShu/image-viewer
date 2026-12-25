@@ -1,9 +1,13 @@
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Duration};
 
+use gpui_kit::component::button::ButtonVariant;
+use gpui_kit::component::slider::{SliderEvent, SliderState};
 use gpui_kit::component::{
-    ActiveTheme, Disableable, Selectable, Sizable, WindowExt,
+    ActiveTheme, Disableable, IconName, Selectable, Sizable, WindowExt,
     button::{Button, ButtonVariants},
+    h_flex,
     label::Label,
+    v_flex,
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -13,8 +17,16 @@ use crate::{
     i18n::{LanguagePreference, app_name, tr},
     picture::{Picture, decode},
     settings::{Appearance, save_language},
+    shell,
     updates::{self, CURRENT_VERSION, CheckResult},
 };
+
+mod browsing;
+mod icons;
+mod preview;
+mod toolbar;
+
+const MAX_ZOOM: u16 = 800;
 
 #[derive(Default)]
 enum DisplayState {
@@ -25,7 +37,7 @@ enum DisplayState {
     Error(String),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Zoom {
     Fit,
     Percent(u16),
@@ -37,11 +49,20 @@ pub(crate) struct Viewer {
     path: Option<PathBuf>,
     display: DisplayState,
     zoom: Zoom,
+    zoom_slider: Entity<SliderState>,
+    file_size: Option<u64>,
+    filmstrip: bool,
+    slideshow: Option<Task<()>>,
+    #[cfg(windows)]
+    recognizing: bool,
     request: u64,
     choosing_path: bool,
     checking_update: bool,
     settings_error: Option<String>,
-    dialog_error: Option<String>,
+    /// Feedback over the preview leaves the file details visible.
+    status: Option<String>,
+    /// A rotation is on screen that has not been written back to the file.
+    modified: bool,
     _appearance_observer: Subscription,
 }
 
@@ -61,17 +82,37 @@ impl Viewer {
                 mode.apply(window, cx);
             }
         });
+        let zoom_slider = cx.new(|_| {
+            SliderState::new()
+                .min(1.)
+                .max(f32::from(MAX_ZOOM))
+                .step(1.)
+                .default_value(100.)
+        });
+        cx.subscribe(&zoom_slider, |viewer, _, event: &SliderEvent, cx| {
+            if let SliderEvent::Change(value) = event {
+                viewer.set_zoom(Zoom::Percent(value.end().round() as u16), cx);
+            }
+        })
+        .detach();
         let mut viewer = Self {
             focus,
             catalog: Catalog::default(),
             path: None,
             display: DisplayState::Empty,
             zoom: Zoom::Fit,
+            zoom_slider,
+            file_size: None,
+            filmstrip: false,
+            slideshow: None,
+            #[cfg(windows)]
+            recognizing: false,
             request: 0,
             choosing_path: false,
             checking_update: false,
             settings_error: None,
-            dialog_error: None,
+            status: None,
+            modified: false,
             _appearance_observer: appearance_observer,
         };
         if let Some(path) = initial {
@@ -81,6 +122,7 @@ impl Viewer {
     }
 
     fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.slideshow = None;
         let viewer = cx.weak_entity();
         window.open_dialog(cx, move |dialog, _, cx| {
             let mode = *cx.global::<Appearance>();
@@ -138,7 +180,7 @@ impl Viewer {
                     .child(div().flex().flex_col().gap_2()
                         .child(Label::new(tr("关于", "關於", "About")))
                         .child(div().text_sm().text_color(cx.theme().muted_foreground)
-                            .child(format!("{} · v{CURRENT_VERSION}", app_name())))
+                            .child(format!("{} · v{CURRENT_VERSION} · DvShu", app_name())))
                         .child(div().flex().gap_2()
                             .child(Button::new("settings-updates").small()
                                 .label(if checking { tr("检查中…", "檢查中…", "Checking…") } else { tr("检查更新", "檢查更新", "Check for updates") }).disabled(checking)
@@ -147,7 +189,11 @@ impl Viewer {
                                     window.refresh();
                                 }))
                             .child(Button::new("project-home").small().label(tr("项目主页", "專案首頁", "Project home"))
-                                .on_click(|_, _, cx| cx.open_url("https://github.com/DvShu/image-viewer"))))),
+                                .on_click(|_, _, cx| cx.open_url("https://github.com/DvShu/image-viewer")))
+                            .child(Button::new("project-license").small()
+                                .icon(IconName::ExternalLink)
+                                .label(tr("MIT 许可证", "MIT 授權條款", "MIT License"))
+                                .on_click(|_, _, cx| cx.open_url("https://github.com/DvShu/image-viewer/blob/main/LICENSE"))))),
             )
         });
     }
@@ -234,8 +280,9 @@ impl Viewer {
         if self.choosing_path {
             return;
         }
+        self.slideshow = None;
         self.choosing_path = true;
-        self.dialog_error = None;
+        self.status = None;
         cx.notify();
         let prompt = cx.prompt_for_paths(PathPromptOptions {
             files: true,
@@ -255,7 +302,7 @@ impl Viewer {
                     }
                     Ok(Ok(None)) => {}
                     Ok(Err(error)) => {
-                        viewer.dialog_error = Some(format!(
+                        viewer.status = Some(format!(
                             "{}: {error}",
                             tr(
                                 "无法打开文件选择器",
@@ -265,7 +312,7 @@ impl Viewer {
                         ))
                     }
                     Err(error) => {
-                        viewer.dialog_error = Some(format!(
+                        viewer.status = Some(format!(
                             "{}: {error}",
                             tr(
                                 "未收到文件选择结果",
@@ -282,11 +329,16 @@ impl Viewer {
     }
 
     fn load(&mut self, path: PathBuf, rebuild_catalog: bool, cx: &mut Context<Self>) {
+        if rebuild_catalog {
+            self.slideshow = None;
+        }
+        self.file_size = None;
         self.request = self.request.wrapping_add(1);
         let request = self.request;
         self.path = Some(path.clone());
         self.zoom = Zoom::Fit;
-        self.dialog_error = None;
+        self.modified = false;
+        self.status = None;
         let previous = std::mem::replace(&mut self.display, DisplayState::Loading);
         if let DisplayState::Ready(picture) = previous {
             cx.drop_image(picture.image, None);
@@ -304,15 +356,17 @@ impl Viewer {
             };
             let catalog = rebuild_catalog.then(|| Catalog::around(path.clone()));
             let result = decode(&path);
-            (path, catalog, result)
+            let bytes = path.metadata().ok().map(|info| info.len());
+            (path, catalog, result, bytes)
         });
         cx.spawn(async move |this, cx| {
-            let (path, catalog, decoded) = job.await;
+            let (path, catalog, decoded, bytes) = job.await;
             let _ = this.update(cx, |viewer, cx| {
                 if request != viewer.request {
                     return;
                 }
                 viewer.path = Some(path);
+                viewer.file_size = bytes;
                 if let Some(catalog) = catalog {
                     viewer.catalog = catalog;
                 }
@@ -330,6 +384,7 @@ impl Viewer {
     }
 
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+        self.slideshow = None;
         if let Some(path) = self.catalog.step(by) {
             self.load(path, false, cx);
         }
@@ -337,17 +392,231 @@ impl Viewer {
 
     fn set_zoom(&mut self, zoom: Zoom, cx: &mut Context<Self>) {
         if matches!(self.display, DisplayState::Ready(_)) {
+            self.slideshow = None;
             self.zoom = zoom;
             cx.notify();
         }
     }
 
     fn nudge_zoom(&mut self, by: i32, cx: &mut Context<Self>) {
-        let current = match self.zoom {
-            Zoom::Fit => 100,
-            Zoom::Percent(value) => i32::from(value),
+        let current = self.zoom_slider.read(cx).value().end() as i32;
+        let percent = (current + by).clamp(1, i32::from(MAX_ZOOM)) as u16;
+        self.set_zoom(Zoom::Percent(percent), cx);
+    }
+
+    /// Show the result of a title-bar action.
+    fn report(&mut self, result: shell::ShellResult, done: &'static str, cx: &mut Context<Self>) {
+        self.status = match result {
+            Ok(()) if done.is_empty() => None,
+            Ok(()) => Some(done.into()),
+            Err(shell::ShellError::Cancelled) => None,
+            Err(shell::ShellError::Unsupported) => Some(
+                tr(
+                    "当前系统不支持该操作",
+                    "目前系統不支援該操作",
+                    "This system does not support that action",
+                )
+                .into(),
+            ),
+            Err(shell::ShellError::Failed(message)) => Some(message),
         };
-        self.set_zoom(Zoom::Percent((current + by).clamp(25, 400) as u16), cx);
+        cx.notify();
+    }
+
+    fn edit(&mut self, hwnd: isize, cx: &mut Context<Self>) {
+        let Some(path) = self.path.clone() else {
+            return;
+        };
+        self.report(
+            shell::edit_with(hwnd, &path),
+            tr(
+                "已在外部编辑器中打开",
+                "已在外部編輯器中開啟",
+                "Opened in the external editor",
+            ),
+            cx,
+        );
+    }
+
+    fn rotate_cw(&mut self, cx: &mut Context<Self>) {
+        self.slideshow = None;
+        let rotated = match &self.display {
+            DisplayState::Ready(picture) => picture.rotate_cw(),
+            _ => return,
+        };
+        let previous = std::mem::replace(&mut self.display, DisplayState::Ready(rotated));
+        if let DisplayState::Ready(old) = previous {
+            cx.drop_image(old.image, None);
+        }
+        self.modified = true;
+        self.status = Some(
+            tr(
+                "已旋转 90°，尚未保存",
+                "已旋轉 90°，尚未儲存",
+                "Rotated 90° — not saved yet",
+            )
+            .into(),
+        );
+        cx.notify();
+    }
+
+    fn save(&mut self, cx: &mut Context<Self>) {
+        if !self.modified {
+            return;
+        }
+        let (Some(path), DisplayState::Ready(picture)) = (&self.path, &self.display) else {
+            return;
+        };
+        let path = path.clone();
+        self.status = match picture.save(&path) {
+            Ok(()) => {
+                self.modified = false;
+                self.file_size = path.metadata().ok().map(|info| info.len());
+                cx.remove_asset::<crate::picture::Thumbnail>(&path);
+                Some(tr("已保存", "已儲存", "Saved").into())
+            }
+            Err(error) => Some(format!(
+                "{}: {error}",
+                tr("无法保存图片", "無法儲存圖片", "Could not save the image")
+            )),
+        };
+        cx.notify();
+    }
+
+    fn revert(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.path.clone() else {
+            return;
+        };
+        self.load(path, false, cx);
+    }
+
+    fn copy_file(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.path.clone() else {
+            return;
+        };
+        cx.write_to_clipboard(ClipboardItem {
+            entries: vec![ClipboardEntry::ExternalPaths(ExternalPaths(
+                smallvec::SmallVec::from_vec(vec![path]),
+            ))],
+        });
+        self.status = Some(
+            tr(
+                "已复制文件，可粘贴到聊天或文件夹",
+                "已複製檔案，可貼上到聊天或資料夾",
+                "File copied — paste it into a chat or folder",
+            )
+            .into(),
+        );
+        cx.notify();
+    }
+
+    fn copy_path(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.path.clone() else {
+            return;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(crate::catalog::display_path(
+            &path,
+        )));
+        self.status = Some(tr("已复制文件路径", "已複製檔案路徑", "File path copied").into());
+        cx.notify();
+    }
+
+    fn share(&mut self, hwnd: isize, cx: &mut Context<Self>) {
+        let Some(path) = self.path.clone() else {
+            return;
+        };
+        self.report(
+            shell::share(hwnd, &path),
+            tr("已打开系统分享", "已開啟系統分享", "System share opened"),
+            cx,
+        );
+    }
+
+    fn open_with(&mut self, hwnd: isize, cx: &mut Context<Self>) {
+        let Some(path) = self.path.clone() else {
+            return;
+        };
+        self.report(
+            shell::open_with(hwnd, &path),
+            tr(
+                "已用所选应用打开",
+                "已用所選應用程式開啟",
+                "Opened with the chosen app",
+            ),
+            cx,
+        );
+    }
+
+    fn reveal(&mut self, hwnd: isize, cx: &mut Context<Self>) {
+        let Some(path) = self.path.clone() else {
+            return;
+        };
+        self.report(
+            shell::reveal(hwnd, &path),
+            tr(
+                "已在文件夹中显示",
+                "已在資料夾中顯示",
+                "Revealed in its folder",
+            ),
+            cx,
+        );
+    }
+
+    fn confirm_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.path.clone() else {
+            return;
+        };
+        self.slideshow = None;
+        let name = file_name(&path);
+        let viewer = cx.weak_entity();
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let viewer = viewer.clone();
+            dialog
+                .confirm()
+                .title(tr("删除图片", "刪除圖片", "Delete image"))
+                .description(format!(
+                    "{} {}？",
+                    tr(
+                        "确定要把这张图片移到回收站吗：",
+                        "確定要把這張圖片移到資源回收筒嗎：",
+                        "Move this image to the Recycle Bin:"
+                    ),
+                    name
+                ))
+                .ok_text(tr("删除", "刪除", "Delete"))
+                .ok_variant(ButtonVariant::Danger)
+                .cancel_text(tr("取消", "取消", "Cancel"))
+                .on_ok(move |_, window, cx| {
+                    let hwnd = shell::window_hwnd(window);
+                    let _ = viewer.update(cx, |viewer, cx| viewer.delete_current(hwnd, cx));
+                    true
+                })
+        });
+    }
+
+    fn delete_current(&mut self, hwnd: isize, cx: &mut Context<Self>) {
+        let Some(path) = self.path.clone() else {
+            return;
+        };
+        match shell::delete(hwnd, &path) {
+            Ok(()) => {
+                self.status = Some(tr("已删除", "已刪除", "Deleted").into());
+                // Stand on the neighbour that slides into the deleted slot.
+                match self.catalog.remove_current() {
+                    Some(path) => self.load(path, false, cx),
+                    None => {
+                        self.request = self.request.wrapping_add(1);
+                        self.path = None;
+                        self.modified = false;
+                        self.status = Some(tr("已删除", "已刪除", "Deleted").into());
+                        self.display = DisplayState::Empty;
+                        cx.notify();
+                    }
+                }
+            }
+            Err(shell::ShellError::Cancelled) => {}
+            Err(error) => self.report(Err(error), "", cx),
+        }
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -355,6 +624,8 @@ impl Viewer {
         if key.key == "o" && (key.modifiers.control || key.modifiers.platform) && !key.modifiers.alt
         {
             self.choose_file(cx);
+        } else if key.key == "s" && (key.modifiers.control || key.modifiers.platform) {
+            self.save(cx);
         } else if key.modifiers.control || key.modifiers.platform || key.modifiers.alt {
             return;
         } else {
@@ -366,6 +637,8 @@ impl Viewer {
                 "0" => self.set_zoom(Zoom::Fit, cx),
                 "1" => self.set_zoom(Zoom::Percent(100), cx),
                 "f11" if !event.is_held => window.toggle_fullscreen(),
+                "escape" if self.slideshow.is_some() => self.toggle_slideshow(cx),
+                "escape" if window.is_fullscreen() => window.toggle_fullscreen(),
                 _ => return,
             }
         }
@@ -373,75 +646,27 @@ impl Viewer {
         window.prevent_default();
     }
 
-    fn preview(&self, cx: &Context<Self>) -> AnyElement {
+    fn preview(&self, scale: f32, cx: &mut Context<Self>) -> AnyElement {
         let panel = div().size_full().flex().items_center().justify_center();
-        let checkerboard = || {
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .flex_col()
-                .children((0..16).map(|row| {
-                    div().flex_1().flex().children((0..16).map(move |column| {
-                        let color = if (row + column) % 2 == 0 {
-                            rgb(0xF0F0F0)
-                        } else {
-                            rgb(0xC8C8C8)
-                        };
-                        div().flex_1().bg(color)
-                    }))
-                }))
-        };
+        let dark = cx.theme().is_dark();
         match &self.display {
-            DisplayState::Ready(picture) => match self.zoom {
-                Zoom::Fit => panel
-                    .p_4()
+            DisplayState::Ready(picture) => {
+                let width = px(picture.width as f32 * scale);
+                let height = px(picture.height as f32 * scale);
+                div()
+                    .id(("zoom-preview", self.request as usize))
+                    .size_full()
+                    .overflow_scroll()
                     .child(
-                        div().relative().size_full().child(checkerboard()).child(
-                            img(picture.image.clone())
-                                .absolute()
-                                .inset_0()
-                                .size_full()
-                                .object_fit(ObjectFit::Contain),
+                        panel.min_w(width).min_h(height).child(
+                            preview::image(picture.image.clone(), ObjectFit::Fill, dark)
+                                .w(width)
+                                .h(height)
+                                .flex_shrink_0(),
                         ),
                     )
-                    .into_any_element(),
-                Zoom::Percent(percent) => {
-                    let scale = f32::from(percent) / 100.;
-                    let width = px(picture.width as f32 * scale);
-                    let height = px(picture.height as f32 * scale);
-                    div()
-                        .id(("zoom-preview", self.request as usize))
-                        .size_full()
-                        .overflow_scroll()
-                        .child(
-                            div()
-                                .size_full()
-                                .min_w(width)
-                                .min_h(height)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(
-                                    div()
-                                        .relative()
-                                        .w(width)
-                                        .h(height)
-                                        .flex_shrink_0()
-                                        .child(checkerboard())
-                                        .child(
-                                            img(picture.image.clone())
-                                                .absolute()
-                                                .inset_0()
-                                                .w(width)
-                                                .h(height)
-                                                .flex_shrink_0(),
-                                        ),
-                                ),
-                        )
-                        .into_any_element()
-                }
-            },
+                    .into_any_element()
+            }
             DisplayState::Loading => panel
                 .child(Label::new(tr(
                     "正在加载图片…",
@@ -475,6 +700,15 @@ impl Viewer {
                                 .text_sm()
                                 .text_color(cx.theme().muted_foreground)
                                 .child("PNG · JPG · WEBP · GIF · BMP · TIFF · ICO"),
+                        )
+                        .child(
+                            div().mt_3().child(
+                                Button::new("open-file")
+                                    .outline()
+                                    .icon(IconName::FolderOpen)
+                                    .label(tr("打开图片", "開啟圖片", "Open image"))
+                                    .on_click(cx.listener(|this, _, _, cx| this.choose_file(cx))),
+                            ),
                         ),
                 )
                 .into_any_element(),
@@ -483,29 +717,18 @@ impl Viewer {
 }
 
 impl Render for Viewer {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let ready = matches!(self.display, DisplayState::Ready(_));
-        let name = self
-            .path
-            .as_deref()
-            .map(file_name)
-            .unwrap_or_else(|| tr("未打开图片", "尚未開啟圖片", "No image open").into());
-        let position = self
-            .catalog
-            .position()
-            .map_or_else(|| "—".into(), |(index, len)| format!("{index} / {len}"));
-        let details = match (&self.display, self.zoom) {
-            (DisplayState::Ready(picture), zoom) => {
-                let zoom = match zoom {
-                    Zoom::Fit => tr("适应窗口", "符合視窗", "Fit to window").into(),
-                    Zoom::Percent(percent) => format!("{percent}%"),
-                };
-                format!("{} × {} px   ·   {zoom}", picture.width, picture.height)
-            }
-            _ => String::new(),
-        };
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let width = f32::from(window.viewport_size().width);
+        let filmstrip = self.filmstrip && self.catalog.position().is_some();
+        let scale = self.image_scale(window, filmstrip);
+        let percent = (scale * 100.).round().max(1.) as u16;
+        if self.zoom_slider.read(cx).value().end() != f32::from(percent) {
+            self.zoom_slider.update(cx, |slider, cx| {
+                slider.set_value(f32::from(percent), window, cx)
+            });
+        }
 
-        div()
+        v_flex()
             .id("viewer")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
@@ -515,118 +738,61 @@ impl Render for Viewer {
                 }
             }))
             .size_full()
-            .flex()
-            .flex_col()
-            .bg(cx.theme().background)
+            .bg(toolbar::surface(cx))
             .text_color(cx.theme().foreground)
+            .child(self.title_bar(width, window.is_fullscreen(), cx))
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .h(px(52.))
-                    .flex_shrink_0()
-                    .border_b_1()
-                    .border_color(cx.theme().border)
-                    .child(
-                        Button::new("open")
-                            .small()
-                            .primary()
-                            .label(tr("打开图片", "開啟圖片", "Open image"))
-                            .disabled(self.choosing_path)
-                            .on_click(cx.listener(|this, _, _, cx| this.choose_file(cx))),
-                    )
-                    .child(
-                        Button::new("prev")
-                            .small()
-                            .label(tr("上一张", "上一張", "Previous"))
-                            .disabled(!self.catalog.can_step(-1))
-                            .on_click(cx.listener(|this, _, _, cx| this.step(-1, cx))),
-                    )
-                    .child(
-                        Button::new("next")
-                            .small()
-                            .label(tr("下一张", "下一張", "Next"))
-                            .disabled(!self.catalog.can_step(1))
-                            .on_click(cx.listener(|this, _, _, cx| this.step(1, cx))),
-                    )
-                    .child(div().flex_1())
-                    .child(
-                        Button::new("zoom-out")
-                            .small()
-                            .label("−")
-                            .disabled(!ready)
-                            .on_click(cx.listener(|this, _, _, cx| this.nudge_zoom(-25, cx))),
-                    )
-                    .child(
-                        Button::new("zoom-in")
-                            .small()
-                            .label("+")
-                            .disabled(!ready)
-                            .on_click(cx.listener(|this, _, _, cx| this.nudge_zoom(25, cx))),
-                    )
-                    .child(
-                        Button::new("actual")
-                            .small()
-                            .label("100%")
-                            .disabled(!ready)
-                            .on_click(
-                                cx.listener(|this, _, _, cx| this.set_zoom(Zoom::Percent(100), cx)),
-                            ),
-                    )
-                    .child(
-                        Button::new("fit")
-                            .small()
-                            .label(tr("适应窗口", "符合視窗", "Fit to window"))
-                            .disabled(!ready)
-                            .on_click(cx.listener(|this, _, _, cx| this.set_zoom(Zoom::Fit, cx))),
-                    )
-                    .child(
-                        Button::new("fullscreen")
-                            .small()
-                            .label(tr("全屏", "全螢幕", "Fullscreen"))
-                            .on_click(|_, window, _| window.toggle_fullscreen()),
-                    ),
-            )
-            .child(
-                div()
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .w_full()
                     .overflow_hidden()
-                    .bg(cx.theme().muted)
-                    .child(self.preview(cx)),
+                    .bg(if cx.theme().is_dark() {
+                        rgb(0x161616)
+                    } else {
+                        rgb(0xf1f1f1)
+                    })
+                    .child(self.preview(scale / window.scale_factor(), cx))
+                    .children(self.navigation(cx))
+                    .when_some(self.status.clone(), |panel, message| {
+                        panel.child(
+                            h_flex()
+                                .absolute()
+                                .bottom(px(12.))
+                                .w_full()
+                                .justify_center()
+                                .child(
+                                    h_flex()
+                                        .max_w(relative(0.9))
+                                        .px_3()
+                                        .py_1()
+                                        .gap_2()
+                                        .bg(toolbar::surface(cx))
+                                        .border_1()
+                                        .border_color(cx.theme().border)
+                                        .rounded_lg()
+                                        .shadow_sm()
+                                        .text_sm()
+                                        .child(div().min_w_0().truncate().child(message))
+                                        .child(
+                                            Button::new("dismiss-status")
+                                                .xsmall()
+                                                .ghost()
+                                                .icon(IconName::Close)
+                                                .tooltip(tr("关闭", "關閉", "Close"))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.status = None;
+                                                    cx.notify();
+                                                })),
+                                        ),
+                                ),
+                        )
+                    }),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .px_3()
-                    .h(px(36.))
-                    .flex_shrink_0()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(self.dialog_error.clone().unwrap_or(name)),
-                    )
-                    .child(details)
-                    .child(position)
-                    .child(
-                        Button::new("settings")
-                            .small()
-                            .label(tr("设置", "設定", "Settings"))
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
-                            ),
-                    ),
-            )
+            .when(filmstrip, |this| {
+                this.child(self.filmstrip_view(width, window, cx))
+            })
+            .child(self.bottom_bar(width, percent, window, cx))
     }
 }

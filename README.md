@@ -1,10 +1,10 @@
-# Image Viewer
+# <img src="assets/logo.png" width="40" alt=""> Image Viewer
 
 English · [简体中文](README.zh-CN.md)
 
-![Image Viewer logo](assets/logo.svg)
-
 A native desktop viewer for local images, built with Rust, GPUI, and [GPUI Kit](https://docs.rs/gpui-kit/1.1.0/gpui_kit/). It does not require a WebView or upload your images.
+
+Image Viewer is an independent open-source project by DvShu. It is not affiliated with, sponsored by, or endorsed by Microsoft Corporation. Microsoft and Windows are trademarks of the Microsoft group of companies. Other trademarks belong to their respective owners.
 
 ## Download for Windows
 
@@ -19,7 +19,10 @@ The installer adds Image Viewer to **Open with** without changing your default a
 
 ## Using Image Viewer
 
-- Open a local image from the toolbar, drag and drop it, or pass its path on the command line.
+- Select **Open** or **… → Open image**, drop an image onto the viewer, or pass its path on the command line.
+- The title bar shows the filename in the center. Use the controls on the left to edit, rotate, delete, copy or share. Select **Open with** on the right to choose another app.
+- An asterisk marks unsaved rotations. Use **… → Save** or **Revert**. Saving re-encodes the current still image and overwrites the original, which can discard animation, other pages, or metadata.
+- The left side of the bottom bar shows the file format, dimensions and size alongside thumbnails and slideshow controls. The slideshow advances every three seconds. The center offers file information and local text recognition on Windows. The right side controls fit, actual size, zoom presets, the zoom slider and fullscreen. Narrow windows hide the file size.
 - Browse images in the same folder in filename order. The viewer does not wrap at either end.
 - A checkerboard background makes transparent and semi-transparent areas visible without modifying the image.
 - Supported formats: PNG, JPEG, WebP, GIF, BMP, TIFF, and ICO. The viewer shows static images only; it does not play animations or browse multiple TIFF pages.
@@ -28,13 +31,15 @@ The installer adds Image Viewer to **Open with** without changing your default a
 | --- | --- |
 | Open image | `Ctrl+O` (`⌘O` on macOS) |
 | Previous / next image | `←` / `→` |
-| Zoom out / in | `-` / `+` (25%–400%) |
+| Zoom out / in | `-` / `+` (1%–800%) |
 | Fit to window / 100% | `0` / `1` |
 | Toggle fullscreen | `F11` |
 
-Open **Settings** in the bottom-right corner to change appearance (System, Light, or Dark), choose the display language (System, 简体中文, 繁體中文, or English), or open Windows default-app settings. Appearance and language preferences are saved. When following the system language, restart the app after changing the Windows display language. The installer follows Windows display language independently.
+Open **… → Settings** in the title bar to change appearance (System, Light, or Dark), choose the display language (System, 简体中文, 繁體中文, or English), or open Windows default-app settings. Appearance and language preferences are saved. When following the system language, restart the app after changing the Windows display language. The installer follows Windows display language independently.
 
-Under **Settings → About**, select **Check for updates** to look for a newer stable Windows release. This is the only time the app checks GitHub. Release notes are shown as published; downloads open in your browser and are never installed automatically.
+Under **Settings → About**, select **MIT License** to open the [license on GitHub](https://github.com/DvShu/image-viewer/blob/main/LICENSE) in your default browser. For offline access, open the `LICENSE` file next to the executable.
+
+Select **Check for updates** to look for a newer stable Windows release. The app only checks for updates on request. Downloads open in your browser and are never installed automatically.
 
 ## Build from source
 
@@ -53,6 +58,8 @@ cargo test --locked
 
 ## Windows packaging and releases
 
+Both packages include the [MIT license](LICENSE), [third-party notices](THIRD_PARTY_NOTICES.md) and referenced license files. After changing dependencies, run `python scripts/windows-notices.py` and review the generated inventory. Pass `--check` to verify the current copy.
+
 To build an installer locally, install Inno Setup 6.5 or later. Run the following from the project root; the installer version is read from Cargo:
 
 ```powershell
@@ -61,12 +68,14 @@ $version = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-J
 & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$version" installer/windows.iss
 ```
 
-The [release workflow](.github/workflows/release.yml) runs on version tags such as `vX.Y.Z`, checks that the tag matches the Cargo version, runs tests, and publishes both the setup executable and portable ZIP. See the [release conventions](AGENTS.md) for version updates, release notes, and tagging.
+The [release workflow](.github/workflows/release.yml) runs on annotated tags such as `vX.Y.Z`, checks the Cargo version, runs tests, and publishes both the setup executable and portable ZIP. Put the full release notes in the tag annotation. GitHub Releases and the in-app update dialog display those notes. The `release-notes/` directory contains historical notes only. See the [release conventions](AGENTS.md) for details.
 
 ## Source layout
 
 - [`src/main.rs`](src/main.rs) — startup and window creation.
-- [`src/viewer.rs`](src/viewer.rs) — viewer UI, preview, settings dialog, and input handling.
+- [`src/viewer.rs`](src/viewer.rs) — viewer UI, settings dialog, and input handling.
+- [`src/viewer/`](src/viewer/) — title bar, bottom bar, filmstrip, slideshow, and image rendering.
+- [`src/shell.rs`](src/shell.rs) — platform file actions and Windows text recognition.
 - [`src/catalog.rs`](src/catalog.rs) and [`src/picture.rs`](src/picture.rs) — folder navigation and background image decoding.
 - [`src/settings.rs`](src/settings.rs) and [`src/i18n.rs`](src/i18n.rs) — preferences, themes, and interface language.
 - [`src/updates.rs`](src/updates.rs) — GitHub release checks and Windows download selection.

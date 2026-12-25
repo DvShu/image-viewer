@@ -5,11 +5,13 @@ mod catalog;
 mod i18n;
 mod picture;
 mod settings;
+mod shell;
 mod updates;
 mod viewer;
 
 use std::path::PathBuf;
 
+use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 use i18n::tr;
 use viewer::Viewer;
@@ -27,7 +29,7 @@ fn main() {
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(640.), px(400.))),
-                ..Default::default()
+                ..TitleBar::window_options()
             };
             let opening = open_window(options, cx, move |window, cx| {
                 window.set_window_title(i18n::app_name());

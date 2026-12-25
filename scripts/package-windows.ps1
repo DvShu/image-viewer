@@ -18,4 +18,11 @@ if ([IO.Path]::GetExtension($archive) -ine '.zip') {
 }
 
 [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($archive)) | Out-Null
-Compress-Archive -LiteralPath $binary.FullName -DestinationPath $archive
+$root = Split-Path -Parent $PSScriptRoot
+$files = @(
+    $binary.FullName
+    (Join-Path $root 'LICENSE')
+    (Join-Path $root 'THIRD_PARTY_NOTICES.md')
+    (Join-Path $root 'licenses')
+)
+Compress-Archive -LiteralPath $files -DestinationPath $archive

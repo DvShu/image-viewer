@@ -1,16 +1,15 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="title">
-  <title id="title">图片查看器 Logo</title>
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-labelledby="title">
+  <title id="title">DvShu · Image Viewer</title>
   <defs>
-    <linearGradient id="tile" gradientUnits="userSpaceOnUse" x1="6" y1="6" x2="122" y2="122">
-      <stop stop-color="#25478A"/>
-      <stop offset="1" stop-color="#101B3D"/>
+    <linearGradient id="sky" x2=".85" y2="1">
+      <stop stop-color="#72daca"/>
+      <stop offset="1" stop-color="#589efa"/>
     </linearGradient>
   </defs>
-  <rect x="6" y="6" width="116" height="116" rx="28" fill="url(#tile)"/>
-  <g fill="none" stroke="#83F1CF" stroke-width="7" stroke-linecap="round" stroke-linejoin="round">
-    <polyline points="29,48 29,29 48,29"/>
-    <polyline points="80,99 99,99 99,80"/>
-  </g>
-  <circle cx="79" cy="48" r="7" fill="#83F1CF"/>
-  <polygon points="34,83 53,57 66,73 75,63 92,83" fill="#F3F7FF"/>
+  <rect x="3" y="3" width="122" height="122" rx="31" fill="url(#sky)"/>
+  <path d="M23 48V36Q23 24 35 24H51M105 80V92Q105 104 93 104H77"
+        fill="none" stroke="#efffff" stroke-width="8" stroke-linecap="round"/>
+  <path d="M21 64Q64 12 107 64Q64 116 21 64Z" fill="#fff"/>
+  <circle cx="64" cy="64" r="19" fill="#409ddf"/>
+  <circle cx="64" cy="64" r="13" fill="#ffca62"/>
 </svg>
