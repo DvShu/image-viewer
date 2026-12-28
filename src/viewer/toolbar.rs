@@ -3,12 +3,20 @@ use gpui_kit::{
     base::{Slider, SliderIndicator, SliderThumb, SliderTrack},
     component::{
         Icon, TitleBar,
+        button::ButtonCustomVariant,
         menu::{DropdownMenu, PopupMenuItem},
     },
 };
 
-pub(super) const TOP: f32 = 48.;
+pub(super) const TOP: f32 = 46.;
 pub(super) const BOTTOM: f32 = 40.;
+const TOOLBAR_FONT_SIZE: f32 = 13.;
+const TOOLBAR_ICON_SIZE: f32 = 20.;
+const INK_OPACITY: f32 = 0.88;
+
+fn toolbar_text(cx: &App) -> Hsla {
+    cx.theme().secondary_foreground.opacity(INK_OPACITY)
+}
 
 pub(super) fn surface(cx: &App) -> Hsla {
     rgb(if cx.theme().is_dark() {
@@ -28,6 +36,26 @@ pub(super) fn accent(cx: &App) -> Hsla {
     .into()
 }
 
+pub(super) fn accent_button(id: &'static str, cx: &App) -> Button {
+    let bg = accent(cx);
+    let surface = surface(cx);
+    let fg = rgb(if cx.theme().is_dark() {
+        0x191919
+    } else {
+        0xffffff
+    });
+    Button::new(id)
+        .custom(
+            ButtonCustomVariant::new(cx)
+                .foreground(fg.into())
+                .hover(bg.blend(surface.opacity(0.10)))
+                .active(bg.blend(surface.opacity(0.18))),
+        )
+        .bg(bg)
+        .h(px(32.))
+        .rounded(px(5.))
+}
+
 fn separator(height: f32, cx: &App) -> Div {
     div()
         .w(px(1.))
@@ -36,27 +64,75 @@ fn separator(height: f32, cx: &App) -> Div {
         .bg(cx.theme().foreground.opacity(0.09))
 }
 
-fn icon_button(id: &'static str, icon: impl Into<Icon>, label: &'static str, width: f32) -> Button {
+fn window_control(
+    id: &'static str,
+    icon: IconName,
+    area: WindowControlArea,
+    close: bool,
+    cx: &App,
+) -> impl IntoElement {
+    let hover_fg = if close {
+        cx.theme().danger_foreground
+    } else {
+        cx.theme().secondary_foreground
+    };
+    let hover_bg = if close {
+        cx.theme().danger
+    } else {
+        cx.theme().secondary_hover
+    };
+    let active_bg = if close {
+        cx.theme().danger_active
+    } else {
+        cx.theme().secondary_active
+    };
+
+    div()
+        .id(id)
+        .role(gpui::Role::Button)
+        .w(px(TOP))
+        .h(px(TOP))
+        .flex()
+        .flex_shrink_0()
+        .justify_center()
+        .items_center()
+        .window_control_area(area)
+        .hover(|style| style.bg(hover_bg).text_color(hover_fg))
+        .active(|style| style.bg(active_bg).text_color(hover_fg))
+        .child(Icon::new(icon).small())
+}
+
+// Button::label sets its own font size. Keep the same accessible name when
+// rendering the smaller toolbar text as a child instead.
+fn labeled_button(button: Button, label: impl Into<SharedString>) -> Button {
+    let label = label.into();
+    button.accessibility_label(label.clone()).child(
+        div()
+            .min_w_0()
+            .text_ellipsis()
+            .text_size(px(TOOLBAR_FONT_SIZE))
+            .child(label),
+    )
+}
+
+fn icon_button(id: &'static str, icon: Icon, label: &'static str, width: f32) -> Button {
     Button::new(id)
-        .ghost()
-        .with_size(px(28.))
+        // GPUI draws the icon at 75% of a custom button size.
+        .with_size(px(TOOLBAR_ICON_SIZE / 0.75))
         .w(px(width))
         .h(px(32.))
         .rounded(px(5.))
-        .icon(icon.into())
+        .icon(icon.opacity(INK_OPACITY))
         .tooltip(label)
 }
 
 // GPUI only keeps a third of the available width for the tail of a middle
 // ellipsis. Reserve short extensions separately so even ".webp" stays intact.
-fn title_parts(mut name: String, modified: bool) -> (String, Option<String>) {
+fn title_parts(mut name: String) -> (String, Option<String>) {
     let extension = name
         .rfind('.')
         .filter(|&dot| dot > 0 && (2..=5).contains(&(name.len() - dot)))
         .map(|dot| name.split_off(dot));
-    if modified {
-        name.insert_str(0, "* ");
-    }
     (name, extension)
 }
 
@@ -65,6 +141,7 @@ impl Viewer {
         &self,
         width: f32,
         fullscreen: bool,
+        maximized: bool,
         cx: &mut Context<Self>,
     ) -> TitleBar {
         let ready = matches!(self.display, DisplayState::Ready(_));
@@ -74,95 +151,73 @@ impl Viewer {
             .as_deref()
             .map(file_name)
             .unwrap_or_else(|| app_name().into());
-        let (stem, extension) = title_parts(name, self.modified);
+        let (stem, extension) = title_parts(name);
         let compact = width < 800.;
+        const EDIT_WIDTH: f32 = 80.;
+        const OPEN_WITH_WIDTH: f32 = 108.;
+        let gap = if compact { 2. } else { 6. };
         let button_width = if compact { 32. } else { 40. };
-        let edit_button = Button::new("edit-image")
-            .primary()
-            .w(px(80.))
+        let bar_bg = surface(cx);
+        let edit_label = if ready {
+            tr("编辑", "編輯", "Edit")
+        } else {
+            tr("打开", "開啟", "Open")
+        };
+        let edit_button = labeled_button(accent_button("edit-image", cx), edit_label)
+            .with_size(px(20.))
+            .w(px(EDIT_WIDTH))
             .px(px(6.))
-            .h(px(32.))
-            .rounded(px(5.))
-            .bg(accent(cx))
-            .text_color(rgb(if cx.theme().is_dark() {
-                0x191919
-            } else {
-                0xffffff
-            }))
             .icon(if ready {
                 icons::edit()
             } else {
                 IconName::FolderOpen.into()
             })
-            .label(if ready {
-                tr("编辑", "編輯", "Edit")
-            } else {
-                tr("打开", "開啟", "Open")
-            })
             .tooltip(if ready {
-                tr(
-                    "在外部编辑器中打开",
-                    "在外部編輯器中開啟",
-                    "Open in an external editor",
-                )
+                shell::edit_label()
             } else {
                 tr("打开图片", "開啟圖片", "Open image")
             })
             .on_click(cx.listener(move |this, _, window, cx| {
                 if ready {
-                    this.edit(shell::window_hwnd(window), cx);
+                    this.edit(window, cx);
                 } else {
                     this.choose_file(cx);
                 }
             }));
-        let rotate_button = icon_button(
+        let ink = cx.theme().secondary_foreground;
+        let icon_style = ButtonCustomVariant::new(cx)
+            .foreground(ink)
+            .hover(ink.opacity(0.13))
+            .active(ink.opacity(0.21));
+        let tool = |id, icon, label| icon_button(id, icon, label, button_width).custom(icon_style);
+        let rotate_button = tool(
             "rotate-image",
             icons::rotate(),
             tr("旋转 90°", "旋轉 90°", "Rotate 90°"),
-            button_width,
         )
         .disabled(!ready)
         .on_click(cx.listener(|this, _, _, cx| this.rotate_cw(cx)));
-        let delete_button = icon_button(
-            "delete-image",
-            icons::trash(),
-            tr("删除", "刪除", "Delete"),
-            button_width,
+        let delete_button = tool("delete-image", icons::trash(), tr("删除", "刪除", "Delete"))
+            .disabled(!ready)
+            .on_click(cx.listener(|this, _, window, cx| this.confirm_delete(window, cx)));
+        let print_button = tool(
+            "print-image",
+            icons::printer(),
+            tr("打印 (Ctrl+P)", "列印 (Ctrl+P)", "Print (Ctrl+P)"),
         )
-        .disabled(!ready)
-        .on_click(cx.listener(|this, _, window, cx| this.confirm_delete(window, cx)));
-        let copy_button = icon_button(
-            "copy-image",
-            icons::copy(),
-            tr(
-                "复制文件到剪贴板",
-                "複製檔案到剪貼簿",
-                "Copy file to clipboard",
-            ),
-            button_width,
-        )
-        .disabled(!ready)
-        .on_click(cx.listener(|this, _, _, cx| this.copy_file(cx)));
-        let share_button = icon_button(
-            "share-image",
-            icons::share(),
-            tr("分享", "分享", "Share"),
-            button_width,
-        )
-        .disabled(!ready || !cfg!(windows))
-        .on_click(cx.listener(|this, _, window, cx| this.share(shell::window_hwnd(window), cx)));
+        .disabled(!ready || !cfg!(windows));
+        #[cfg(windows)]
+        let print_button =
+            print_button.on_click(cx.listener(|this, _, _, cx| this.print_image(cx)));
         let more_viewer = viewer.clone();
-        let more_modified = self.modified;
-        let more_button = icon_button(
+        let more_button = tool(
             "more-actions",
-            IconName::Ellipsis,
+            IconName::Ellipsis.into(),
             tr("更多操作", "更多操作", "More actions"),
-            button_width,
         )
         .dropdown_menu(move |menu, _, _| {
             let open_viewer = more_viewer.clone();
-            let save_viewer = more_viewer.clone();
-            let revert_viewer = more_viewer.clone();
+            let copy_viewer = more_viewer.clone();
             let path_viewer = more_viewer.clone();
             let reveal_viewer = more_viewer.clone();
             let fit_viewer = more_viewer.clone();
@@ -177,21 +232,13 @@ impl Viewer {
             )
             .separator()
             .item(
-                PopupMenuItem::new(tr("保存", "儲存", "Save"))
-                    .disabled(!more_modified)
+                PopupMenuItem::new(tr("复制文件", "複製檔案", "Copy file"))
+                    .icon(icons::copy())
+                    .disabled(!ready)
                     .on_click(move |_, _, cx| {
-                        let _ = save_viewer.update(cx, |viewer, cx| viewer.save(cx));
+                        let _ = copy_viewer.update(cx, |viewer, cx| viewer.copy_file(cx));
                     }),
             )
-            .item(
-                PopupMenuItem::new(tr("还原", "還原", "Revert"))
-                    .icon(IconName::Undo2)
-                    .disabled(!more_modified)
-                    .on_click(move |_, _, cx| {
-                        let _ = revert_viewer.update(cx, |viewer, cx| viewer.revert(cx));
-                    }),
-            )
-            .separator()
             .item(
                 PopupMenuItem::new(tr("复制文件路径", "複製檔案路徑", "Copy file path"))
                     .icon(IconName::Copy)
@@ -205,8 +252,9 @@ impl Viewer {
                     .icon(IconName::FolderOpen)
                     .disabled(!ready)
                     .on_click(move |_, window, cx| {
-                        let hwnd = shell::window_hwnd(window);
-                        let _ = reveal_viewer.update(cx, |viewer, cx| viewer.reveal(hwnd, cx));
+                        let _ = reveal_viewer.update(cx, |viewer, cx| {
+                            viewer.open_with(OpenWith::Explorer, window, cx);
+                        });
                     }),
             )
             .separator()
@@ -243,12 +291,14 @@ impl Viewer {
         });
 
         let open_viewer = viewer;
-        let open_with = Button::new("open-with")
-            .ghost()
+        let open_label = tr("打开方式", "開啟方式", "Open with");
+        let open_with = labeled_button(Button::new("open-with"), open_label)
+            .outline()
+            .when(ready, |button| button.text_color(toolbar_text(cx)))
             .h(px(32.))
-            .w(px(108.))
+            .w(px(OPEN_WITH_WIDTH))
             .rounded(px(5.))
-            .label(tr("打开方式", "開啟方式", "Open with"))
+            .border_color(cx.theme().foreground.opacity(0.09))
             .dropdown_caret(true)
             .disabled(!ready)
             .tooltip(tr(
@@ -256,49 +306,56 @@ impl Viewer {
                 "選擇開啟這張圖片的應用程式",
                 "Choose which app opens this image",
             ))
-            .dropdown_menu(move |menu, _, _| {
-                let chooser = open_viewer.clone();
-                let editor = open_viewer.clone();
-                menu.item(
-                    PopupMenuItem::new(tr("选择其他应用…", "選擇其他應用…", "Choose another app…"))
-                        .icon(IconName::ExternalLink)
-                        .disabled(!ready)
-                        .on_click(move |_, window, cx| {
-                            let hwnd = shell::window_hwnd(window);
-                            let _ = chooser.update(cx, |viewer, cx| viewer.open_with(hwnd, cx));
-                        }),
-                )
-                .item(
-                    PopupMenuItem::new(tr(
-                        "在外部编辑器中打开",
-                        "在外部編輯器中開啟",
-                        "Open in an external editor",
-                    ))
-                    .icon(IconName::File)
-                    .disabled(!ready)
-                    .on_click(move |_, window, cx| {
-                        let hwnd = shell::window_hwnd(window);
-                        let _ = editor.update(cx, |viewer, cx| viewer.edit(hwnd, cx));
-                    }),
-                )
+            .dropdown_menu(move |mut menu, _, _| {
+                for (target, label, icon) in [
+                    (
+                        OpenWith::Explorer,
+                        tr("文件资源管理器", "檔案總管", "File Explorer"),
+                        Icon::new(IconName::FolderOpen),
+                    ),
+                    (
+                        OpenWith::Photos,
+                        tr("系统应用（照片）", "系統應用程式（相片）", "Windows Photos"),
+                        icons::photos(),
+                    ),
+                    (
+                        OpenWith::Other,
+                        tr("其它应用", "其他應用程式", "Other apps"),
+                        Icon::new(IconName::ExternalLink),
+                    ),
+                ] {
+                    if !cfg!(windows) && target != OpenWith::Explorer {
+                        continue;
+                    }
+                    let viewer = open_viewer.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(label)
+                            .icon(icon)
+                            .disabled(!ready)
+                            .on_click(move |_, window, cx| {
+                                let _ = viewer
+                                    .update(cx, |viewer, cx| viewer.open_with(target, window, cx));
+                            }),
+                    );
+                }
+                menu
             });
 
-        // Balance the action groups including the three 34 px system buttons.
+        // Reserve the wider tool group's width on both sides to center the filename.
         let inset = if cfg!(target_os = "macos") { 80. } else { 12. };
-        let controls = if cfg!(target_os = "macos") || fullscreen {
-            0.
-        } else {
-            102.
-        };
-        let side = if compact { 256. } else { 322. };
+        let show_windows_controls = cfg!(windows) && !fullscreen;
+        let left = EDIT_WIDTH + 4. * button_width + 1. + 5. * gap;
+        let right = OPEN_WITH_WIDTH + if show_windows_controls { 3. * TOP } else { 12. };
+        let side = left.max(right);
         // Intrinsic text width otherwise expands GPUI's non-shrinking drag area.
         let name_width = (width - 2. * (side + inset)).max(0.);
         TitleBar::new()
-            .window_controls(!fullscreen)
+            .window_controls(!cfg!(windows) && !fullscreen)
             .w_full()
             .h(px(TOP))
             .pl(px(inset))
-            .bg(surface(cx))
+            .bg(bar_bg)
+            .text_color(toolbar_text(cx))
             .border_b_0()
             .child(
                 h_flex()
@@ -306,13 +363,12 @@ impl Viewer {
                     .occlude()
                     .w(px(side))
                     .flex_shrink_0()
-                    .gap(px(if compact { 2. } else { 6. }))
+                    .gap(px(gap))
                     .child(edit_button)
                     .child(rotate_button)
                     .child(delete_button)
+                    .child(print_button)
                     .child(separator(18., cx))
-                    .child(copy_button)
-                    .child(share_button)
                     .child(more_button),
             )
             .child(
@@ -323,7 +379,7 @@ impl Viewer {
                     .justify_center()
                     .px_2()
                     .overflow_hidden()
-                    .text_size(px(14.))
+                    .text_size(px(TOOLBAR_FONT_SIZE))
                     .child(
                         div()
                             .min_w_0()
@@ -339,11 +395,40 @@ impl Viewer {
             )
             .child(
                 h_flex()
-                    .w(px(side + inset - controls))
-                    .flex_shrink_0()
+                    .flex_1()
+                    .min_w_0()
                     .justify_end()
-                    .pr(px(if compact { 5. } else { 16. }))
-                    .child(div().occlude().child(open_with)),
+                    .when(!show_windows_controls, |row| row.pr(px(12.)))
+                    .child(div().occlude().child(open_with))
+                    .when(show_windows_controls, |row| {
+                        row.child(h_flex().occlude().h(px(TOP)).children([
+                            window_control(
+                                "window-minimize",
+                                IconName::WindowMinimize,
+                                WindowControlArea::Min,
+                                false,
+                                cx,
+                            ),
+                            window_control(
+                                "window-maximize",
+                                if maximized {
+                                    IconName::WindowRestore
+                                } else {
+                                    IconName::WindowMaximize
+                                },
+                                WindowControlArea::Max,
+                                false,
+                                cx,
+                            ),
+                            window_control(
+                                "window-close",
+                                IconName::WindowClose,
+                                WindowControlArea::Close,
+                                true,
+                                cx,
+                            ),
+                        ]))
+                    }),
             )
     }
 
@@ -359,7 +444,7 @@ impl Viewer {
         let narrow = width < 980.;
         let compact = width < 780.;
         let button_width = if narrow { 32. } else { 40. };
-        let tool = |id, icon, label| icon_button(id, icon, label, button_width);
+        let tool = |id, icon, label| icon_button(id, icon, label, button_width).ghost();
 
         let strip = tool(
             "filmstrip",
@@ -394,25 +479,25 @@ impl Viewer {
             .child(play);
         if let DisplayState::Ready(picture) = &self.display {
             let muted = if cx.theme().is_dark() {
-                rgb(0xcacaca)
+                rgb(0xc2c2c2)
             } else {
-                rgb(0x545454)
+                rgb(0x606060)
             };
             let details = h_flex()
                 .ml(px(if narrow { 4. } else { 10. }))
                 .gap(px(if narrow { 6. } else { 10. }))
                 .text_color(muted)
-                .text_size(px(if narrow { 13. } else { 14. }))
+                .text_size(px(if narrow { 12. } else { TOOLBAR_FONT_SIZE }))
                 .whitespace_nowrap()
                 .child(self.format_label())
                 .child(separator(14., cx))
-                .when(!compact, |row| row.child(icons::dimensions().size(px(15.))))
+                .when(!compact, |row| row.child(icons::dimensions().size(px(14.))))
                 .child(format!("{} × {}", picture.width, picture.height))
                 .when(!compact, |row| {
-                    row.when_some(self.file_size, |row, bytes| {
+                    row.when_some(self.file_stamp, |row, stamp| {
                         row.child(separator(14., cx))
-                            .child(icons::disk().size(px(15.)))
-                            .child(file_size(bytes))
+                            .child(icons::disk().size(px(14.)))
+                            .child(file_size(stamp.bytes))
                     })
                 });
             left = left.child(details);
@@ -455,18 +540,19 @@ impl Viewer {
             this.set_zoom(if fit { Zoom::Percent(100) } else { Zoom::Fit }, cx)
         }));
         let viewer = cx.weak_entity();
-        let presets = Button::new("zoom-presets")
+        let zoom_label = if ready {
+            format!("{percent}%")
+        } else {
+            "—".into()
+        };
+        let presets = labeled_button(Button::new("zoom-presets"), zoom_label)
             .outline()
+            .when(ready, |button| button.text_color(toolbar_text(cx)))
             .w(px(if narrow { 94. } else { 100. }))
             .when(narrow, |this| this.px(px(7.)))
             .h(px(28.))
             .rounded(px(5.))
             .border_color(cx.theme().foreground.opacity(0.09))
-            .label(if ready {
-                format!("{percent}%")
-            } else {
-                "—".into()
-            })
             .tooltip(tr("缩放比例", "縮放比例", "Zoom level"))
             .dropdown_caret(true)
             .disabled(!ready)
@@ -633,7 +719,9 @@ impl Viewer {
             self.format_label(),
             picture.width,
             picture.height,
-            self.file_size.map(file_size).unwrap_or_else(|| "—".into())
+            self.file_stamp
+                .map(|stamp| file_size(stamp.bytes))
+                .unwrap_or_else(|| "—".into())
         );
         let path = crate::catalog::display_path(path);
         let viewer = cx.weak_entity();
@@ -687,13 +775,13 @@ mod tests {
     use super::{file_size, title_parts};
 
     #[test]
-    fn title_keeps_the_last_extension_separate_from_the_edit_marker_and_stem() {
+    fn title_keeps_the_last_extension_separate_from_the_stem() {
         assert_eq!(
-            title_parts("照片.第2版.002.WeBp".into(), true),
-            ("* 照片.第2版.002".into(), Some(".WeBp".into()))
+            title_parts("照片.第2版.002.WeBp".into()),
+            ("照片.第2版.002".into(), Some(".WeBp".into()))
         );
         for name in ["图片查看器", ".png", "照片.", "照片.verylongsuffix"] {
-            assert_eq!(title_parts(name.into(), false), (name.into(), None));
+            assert_eq!(title_parts(name.into()), (name.into(), None));
         }
     }
 

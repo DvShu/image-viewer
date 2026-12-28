@@ -1,10 +1,10 @@
 use std::{path::PathBuf, time::Duration};
 
-use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::component::slider::{SliderEvent, SliderState};
 use gpui_kit::component::{
     ActiveTheme, Disableable, IconName, Selectable, Sizable, WindowExt,
     button::{Button, ButtonVariants},
+    dialog::{Cancel, Confirm, DialogEntrance},
     h_flex,
     label::Label,
     v_flex,
@@ -15,9 +15,9 @@ use gpui_kit::*;
 use crate::{
     catalog::{Catalog, absolute_path, file_name},
     i18n::{LanguagePreference, app_name, tr},
-    picture::{Picture, decode},
+    picture::{FileStamp, Picture, decode},
     settings::{Appearance, save_language},
-    shell,
+    shell::{self, OpenWith},
     updates::{self, CURRENT_VERSION, CheckResult},
 };
 
@@ -50,9 +50,10 @@ pub(crate) struct Viewer {
     display: DisplayState,
     zoom: Zoom,
     zoom_slider: Entity<SliderState>,
-    file_size: Option<u64>,
+    file_stamp: Option<FileStamp>,
     filmstrip: bool,
     slideshow: Option<Task<()>>,
+    pending_delete: Option<PathBuf>,
     #[cfg(windows)]
     recognizing: bool,
     request: u64,
@@ -61,8 +62,10 @@ pub(crate) struct Viewer {
     settings_error: Option<String>,
     /// Feedback over the preview leaves the file details visible.
     status: Option<String>,
-    /// A rotation is on screen that has not been written back to the file.
-    modified: bool,
+    /// Clockwise quarter-turns for the main preview only.
+    turns: u8,
+    rotated: Option<Picture>,
+    editor_observer: Option<Subscription>,
     _appearance_observer: Subscription,
 }
 
@@ -102,9 +105,10 @@ impl Viewer {
             display: DisplayState::Empty,
             zoom: Zoom::Fit,
             zoom_slider,
-            file_size: None,
+            file_stamp: None,
             filmstrip: false,
             slideshow: None,
+            pending_delete: None,
             #[cfg(windows)]
             recognizing: false,
             request: 0,
@@ -112,7 +116,9 @@ impl Viewer {
             checking_update: false,
             settings_error: None,
             status: None,
-            modified: false,
+            turns: 0,
+            rotated: None,
+            editor_observer: None,
             _appearance_observer: appearance_observer,
         };
         if let Some(path) = initial {
@@ -332,12 +338,15 @@ impl Viewer {
         if rebuild_catalog {
             self.slideshow = None;
         }
-        self.file_size = None;
+        if self.path.as_ref() != Some(&path) {
+            self.editor_observer = None;
+        }
+        self.file_stamp = None;
         self.request = self.request.wrapping_add(1);
         let request = self.request;
         self.path = Some(path.clone());
         self.zoom = Zoom::Fit;
-        self.modified = false;
+        self.set_rotation(0, cx);
         self.status = None;
         let previous = std::mem::replace(&mut self.display, DisplayState::Loading);
         if let DisplayState::Ready(picture) = previous {
@@ -355,18 +364,18 @@ impl Viewer {
                 path
             };
             let catalog = rebuild_catalog.then(|| Catalog::around(path.clone()));
+            let stamp = FileStamp::read(&path);
             let result = decode(&path);
-            let bytes = path.metadata().ok().map(|info| info.len());
-            (path, catalog, result, bytes)
+            (path, catalog, result, stamp)
         });
         cx.spawn(async move |this, cx| {
-            let (path, catalog, decoded, bytes) = job.await;
+            let (path, catalog, decoded, stamp) = job.await;
             let _ = this.update(cx, |viewer, cx| {
                 if request != viewer.request {
                     return;
                 }
                 viewer.path = Some(path);
-                viewer.file_size = bytes;
+                viewer.file_stamp = stamp;
                 if let Some(catalog) = catalog {
                     viewer.catalog = catalog;
                 }
@@ -423,71 +432,123 @@ impl Viewer {
         cx.notify();
     }
 
-    fn edit(&mut self, hwnd: isize, cx: &mut Context<Self>) {
-        let Some(path) = self.path.clone() else {
+    fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(path), DisplayState::Ready(_)) = (&self.path, &self.display) else {
             return;
         };
-        self.report(
-            shell::edit_with(hwnd, &path),
-            tr(
-                "已在外部编辑器中打开",
-                "已在外部編輯器中開啟",
-                "Opened in the external editor",
-            ),
-            cx,
-        );
+        self.slideshow = None;
+        // The editor gets the original file, never a saved copy of the preview.
+        let child = match shell::edit(path) {
+            Ok(child) => child,
+            Err(error) => {
+                self.report(Err(error), "", cx);
+                return;
+            }
+        };
+        if let Some(mut paint) = child {
+            // The Windows app alias can start successfully and then fail during
+            // initialization. Check briefly without blocking on the editing session.
+            let request = self.request;
+            cx.spawn(async move |this, cx| {
+                for _ in 0..5 {
+                    cx.background_executor().timer(Duration::from_secs(2)).await;
+                    match paint.try_wait() {
+                        Ok(None) => continue,
+                        Ok(Some(exit)) if !exit.success() => {
+                            let _ = this.update(cx, |viewer, cx| {
+                                if viewer.request == request {
+                                    viewer.status = Some(shell::paint_exit_message().into());
+                                    cx.notify();
+                                }
+                            });
+                        }
+                        _ => {}
+                    }
+                    break;
+                }
+            })
+            .detach();
+        }
+        self.observe_edits(window, cx);
+    }
+
+    fn observe_edits(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor_observer = Some(cx.observe_window_activation(window, |viewer, window, cx| {
+            if window.is_window_active() {
+                viewer.refresh_edited(cx);
+            }
+        }));
+    }
+
+    fn refresh_edited(&mut self, cx: &mut Context<Self>) {
+        let (Some(path), DisplayState::Ready(_)) = (self.path.clone(), &self.display) else {
+            return;
+        };
+        let previous = self.file_stamp;
+        let request = self.request;
+        let job = cx.background_spawn(async move {
+            let stamp = FileStamp::read(&path);
+            if stamp.is_some() && stamp == previous {
+                return None;
+            }
+            let decoded = decode(&path);
+            Some((path, stamp, decoded))
+        });
+        cx.spawn(async move |this, cx| {
+            let Some((path, stamp, decoded)) = job.await else {
+                return;
+            };
+            let _ = this.update(cx, |viewer, cx| {
+                if viewer.request != request || viewer.file_stamp != previous {
+                    return;
+                }
+                match decoded {
+                    Ok(picture) => {
+                        let previous =
+                            std::mem::replace(&mut viewer.display, DisplayState::Ready(picture));
+                        if let DisplayState::Ready(old) = previous {
+                            cx.drop_image(old.image, None);
+                        }
+                        viewer.set_rotation(viewer.turns, cx);
+                        viewer.file_stamp = stamp;
+                        cx.remove_asset::<crate::picture::Thumbnail>(&path);
+                    }
+                    Err(error) => {
+                        viewer.status = Some(format!(
+                            "{}: {error}",
+                            tr(
+                                "无法刷新图片",
+                                "無法重新整理圖片",
+                                "Could not refresh the image"
+                            )
+                        ));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn rotate_cw(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.display, DisplayState::Ready(_)) {
+            return;
+        }
         self.slideshow = None;
-        let rotated = match &self.display {
-            DisplayState::Ready(picture) => picture.rotate_cw(),
-            _ => return,
-        };
-        let previous = std::mem::replace(&mut self.display, DisplayState::Ready(rotated));
-        if let DisplayState::Ready(old) = previous {
+        self.set_rotation((self.turns + 1) % 4, cx);
+        cx.notify();
+    }
+
+    fn set_rotation(&mut self, turns: u8, cx: &mut Context<Self>) {
+        if let Some(old) = self.rotated.take() {
             cx.drop_image(old.image, None);
         }
-        self.modified = true;
-        self.status = Some(
-            tr(
-                "已旋转 90°，尚未保存",
-                "已旋轉 90°，尚未儲存",
-                "Rotated 90° — not saved yet",
-            )
-            .into(),
-        );
-        cx.notify();
-    }
-
-    fn save(&mut self, cx: &mut Context<Self>) {
-        if !self.modified {
-            return;
+        self.turns = turns;
+        if turns != 0
+            && let DisplayState::Ready(source) = &self.display
+        {
+            self.rotated = source.rotated_preview(turns);
         }
-        let (Some(path), DisplayState::Ready(picture)) = (&self.path, &self.display) else {
-            return;
-        };
-        let path = path.clone();
-        self.status = match picture.save(&path) {
-            Ok(()) => {
-                self.modified = false;
-                self.file_size = path.metadata().ok().map(|info| info.len());
-                cx.remove_asset::<crate::picture::Thumbnail>(&path);
-                Some(tr("已保存", "已儲存", "Saved").into())
-            }
-            Err(error) => Some(format!(
-                "{}: {error}",
-                tr("无法保存图片", "無法儲存圖片", "Could not save the image")
-            )),
-        };
-        cx.notify();
-    }
-
-    fn revert(&mut self, cx: &mut Context<Self>) {
-        let Some(path) = self.path.clone() else {
-            return;
-        };
-        self.load(path, false, cx);
     }
 
     fn copy_file(&mut self, cx: &mut Context<Self>) {
@@ -521,81 +582,115 @@ impl Viewer {
         cx.notify();
     }
 
-    fn share(&mut self, hwnd: isize, cx: &mut Context<Self>) {
-        let Some(path) = self.path.clone() else {
-            return;
-        };
-        self.report(
-            shell::share(hwnd, &path),
-            tr("已打开系统分享", "已開啟系統分享", "System share opened"),
-            cx,
-        );
-    }
-
-    fn open_with(&mut self, hwnd: isize, cx: &mut Context<Self>) {
-        let Some(path) = self.path.clone() else {
-            return;
-        };
-        self.report(
-            shell::open_with(hwnd, &path),
-            tr(
-                "已用所选应用打开",
-                "已用所選應用程式開啟",
-                "Opened with the chosen app",
-            ),
-            cx,
-        );
-    }
-
-    fn reveal(&mut self, hwnd: isize, cx: &mut Context<Self>) {
-        let Some(path) = self.path.clone() else {
-            return;
-        };
-        self.report(
-            shell::reveal(hwnd, &path),
-            tr(
-                "已在文件夹中显示",
-                "已在資料夾中顯示",
-                "Revealed in its folder",
-            ),
-            cx,
-        );
-    }
-
-    fn confirm_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(path) = self.path.clone() else {
+    fn open_with(&mut self, target: OpenWith, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = &self.path else {
             return;
         };
         self.slideshow = None;
-        let name = file_name(&path);
+        let result = shell::open_with(target, shell::window_hwnd(window), path);
+        if target != OpenWith::Explorer && result.is_ok() {
+            self.observe_edits(window, cx);
+        }
+        self.report(result, "", cx);
+    }
+
+    #[cfg(windows)]
+    fn print_image(&mut self, cx: &mut Context<Self>) {
+        let (Some(path), DisplayState::Ready(_)) = (&self.path, &self.display) else {
+            return;
+        };
+        self.slideshow = None;
+        self.report(shell::print_image(path), "", cx);
+    }
+
+    fn confirm_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending_delete.is_some() || !matches!(self.display, DisplayState::Ready(_)) {
+            return;
+        }
+        let Some(path) = &self.path else {
+            return;
+        };
+        self.slideshow = None;
+        self.pending_delete = Some(path.clone());
+        cx.notify();
         let viewer = cx.weak_entity();
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let viewer = viewer.clone();
+        window.open_alert_dialog(cx, move |dialog, _, cx| {
+            let on_delete = viewer.clone();
+            let on_close = viewer.clone();
+            let dark = cx.theme().is_dark();
+            let fg = rgb(if dark { 0xffffff } else { 0x1a1a1a });
+            let cancel = Button::new("cancel-delete")
+                .outline()
+                .flex_1()
+                .h(px(32.))
+                .rounded(px(5.))
+                .bg(rgb(if dark { 0x383838 } else { 0xfafafa }))
+                .border_color(cx.theme().foreground.opacity(0.09))
+                .text_size(px(14.))
+                .label(tr("取消", "取消", "Cancel"))
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(Cancel), cx));
+            let delete = toolbar::accent_button("confirm-delete", cx)
+                .flex_1()
+                .text_size(px(14.))
+                .label(tr("删除", "刪除", "Delete"))
+                .on_click(|_, window, cx| {
+                    window.dispatch_action(Box::new(Confirm { secondary: false }), cx);
+                });
             dialog
-                .confirm()
-                .title(tr("删除图片", "刪除圖片", "Delete image"))
-                .description(format!(
-                    "{} {}？",
-                    tr(
-                        "确定要把这张图片移到回收站吗：",
-                        "確定要把這張圖片移到資源回收筒嗎：",
-                        "Move this image to the Recycle Bin:"
-                    ),
-                    name
-                ))
-                .ok_text(tr("删除", "刪除", "Delete"))
-                .ok_variant(ButtonVariant::Danger)
-                .cancel_text(tr("取消", "取消", "Cancel"))
+                .centered()
+                .entrance(DialogEntrance::None)
+                .width(px(320.))
+                .p(px(24.))
+                .rounded(px(8.))
+                .bg(rgb(if dark { 0x2c2c2c } else { 0xf3f3f3 }))
+                .border_color(cx.theme().foreground.opacity(0.08))
+                .title(
+                    Label::new(tr("删除此文件？", "刪除此檔案？", "Delete this file?"))
+                        .text_size(px(20.))
+                        .line_height(px(28.))
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(fg),
+                )
+                .description(
+                    Label::new(tr(
+                        "是否确定要删除此文件？",
+                        "是否確定要刪除此檔案？",
+                        "Are you sure you want to delete this file?",
+                    ))
+                    .mt(px(12.))
+                    .text_size(px(14.))
+                    .line_height(px(20.))
+                    .text_color(fg),
+                )
+                // Keep Cancel first in the tab order while placing Delete on the left.
+                .footer(
+                    h_flex()
+                        .flex_row_reverse()
+                        .gap(px(4.))
+                        .child(cancel)
+                        .child(delete),
+                )
                 .on_ok(move |_, window, cx| {
                     let hwnd = shell::window_hwnd(window);
-                    let _ = viewer.update(cx, |viewer, cx| viewer.delete_current(hwnd, cx));
+                    let _ = on_delete.update(cx, |viewer, cx| viewer.delete_current(hwnd, cx));
                     true
+                })
+                .on_close(move |_, _, cx| {
+                    let _ = on_close.update(cx, |viewer, cx| {
+                        viewer.pending_delete = None;
+                        cx.notify();
+                    });
                 })
         });
     }
 
     fn delete_current(&mut self, hwnd: isize, cx: &mut Context<Self>) {
-        let Some(path) = self.path.clone() else {
+        // Never apply confirmation to a different image if the view changed.
+        let Some(path) = self
+            .pending_delete
+            .take()
+            .filter(|p| self.path.as_ref() == Some(p))
+        else {
             return;
         };
         match shell::delete(hwnd, &path) {
@@ -607,7 +702,9 @@ impl Viewer {
                     None => {
                         self.request = self.request.wrapping_add(1);
                         self.path = None;
-                        self.modified = false;
+                        self.set_rotation(0, cx);
+                        self.editor_observer = None;
+                        self.file_stamp = None;
                         self.status = Some(tr("已删除", "已刪除", "Deleted").into());
                         self.display = DisplayState::Empty;
                         cx.notify();
@@ -621,11 +718,23 @@ impl Viewer {
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
+        #[cfg(windows)]
+        if key.key == "p"
+            && key.modifiers.control
+            && !key.modifiers.alt
+            && !key.modifiers.shift
+            && !key.modifiers.platform
+        {
+            if !event.is_held {
+                self.print_image(cx);
+            }
+            cx.stop_propagation();
+            window.prevent_default();
+            return;
+        }
         if key.key == "o" && (key.modifiers.control || key.modifiers.platform) && !key.modifiers.alt
         {
             self.choose_file(cx);
-        } else if key.key == "s" && (key.modifiers.control || key.modifiers.platform) {
-            self.save(cx);
         } else if key.modifiers.control || key.modifiers.platform || key.modifiers.alt {
             return;
         } else {
@@ -650,7 +759,8 @@ impl Viewer {
         let panel = div().size_full().flex().items_center().justify_center();
         let dark = cx.theme().is_dark();
         match &self.display {
-            DisplayState::Ready(picture) => {
+            DisplayState::Ready(source) => {
+                let picture = self.rotated.as_ref().unwrap_or(source);
                 let width = px(picture.width as f32 * scale);
                 let height = px(picture.height as f32 * scale);
                 div()
@@ -733,14 +843,16 @@ impl Render for Viewer {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
-                if let Some(path) = paths.paths().first() {
+                if this.pending_delete.is_none()
+                    && let Some(path) = paths.paths().first()
+                {
                     this.load(path.clone(), true, cx);
                 }
             }))
             .size_full()
             .bg(toolbar::surface(cx))
             .text_color(cx.theme().foreground)
-            .child(self.title_bar(width, window.is_fullscreen(), cx))
+            .child(self.title_bar(width, window.is_fullscreen(), window.is_maximized(), cx))
             .child(
                 div()
                     .relative()
@@ -794,5 +906,16 @@ impl Render for Viewer {
                 this.child(self.filmstrip_view(width, window, cx))
             })
             .child(self.bottom_bar(width, percent, window, cx))
+            .when(self.pending_delete.is_some(), |viewer| {
+                // Reinforce the toolkit's faint backdrop only for destructive actions.
+                let opacity = if cx.theme().is_dark() { 0.36 } else { 0.26 };
+                viewer.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .bg(black().opacity(opacity)),
+                )
+            })
     }
 }

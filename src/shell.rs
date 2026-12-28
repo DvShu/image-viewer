@@ -1,5 +1,5 @@
 //! Platform shell actions behind the title-bar buttons: open in an editor,
-//! delete, share, open with another app, and reveal in the file manager.
+//! print, delete, open with another app, and reveal in the file manager.
 
 use std::path::Path;
 
@@ -42,9 +42,25 @@ pub(crate) fn window_hwnd(_window: &gpui_kit::Window) -> isize {
     0
 }
 
-/// Open the image in the system's registered editor.
-pub(crate) fn edit_with(hwnd: isize, path: &Path) -> ShellResult {
-    imp::edit_with(hwnd, path)
+pub(crate) fn edit_label() -> &'static str {
+    if cfg!(windows) {
+        tr("用画图编辑", "使用小畫家編輯", "Edit in Paint")
+    } else {
+        tr(
+            "在外部编辑器中打开",
+            "在外部編輯器中開啟",
+            "Open in an external editor",
+        )
+    }
+}
+
+pub(crate) fn edit(path: &Path) -> Result<Option<std::process::Child>, ShellError> {
+    imp::edit(path)
+}
+
+#[cfg(windows)]
+pub(crate) fn print_image(path: &Path) -> ShellResult {
+    imp::print_image(path)
 }
 
 /// Move the image to the Recycle Bin where the platform supports it.
@@ -52,22 +68,37 @@ pub(crate) fn delete(hwnd: isize, path: &Path) -> ShellResult {
     imp::delete(hwnd, path)
 }
 
-/// Show the system share UI for the image.
-pub(crate) fn share(hwnd: isize, path: &Path) -> ShellResult {
-    imp::share(hwnd, path)
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OpenWith {
+    Explorer,
+    Photos,
+    Other,
 }
 
-/// Show the system "open with" chooser for the image.
-pub(crate) fn open_with(hwnd: isize, path: &Path) -> ShellResult {
-    imp::open_with(hwnd, path)
+pub(crate) fn open_with(target: OpenWith, hwnd: isize, path: &Path) -> ShellResult {
+    match target {
+        OpenWith::Explorer => imp::reveal(path),
+        #[cfg(windows)]
+        OpenWith::Photos => imp::photos(hwnd, path),
+        #[cfg(not(windows))]
+        OpenWith::Photos => Err(ShellError::Unsupported),
+        OpenWith::Other => imp::open_with(hwnd, path),
+    }
 }
 
-/// Reveal the image in the platform file manager.
-pub(crate) fn reveal(hwnd: isize, path: &Path) -> ShellResult {
-    imp::reveal(hwnd, path)
+pub(crate) fn paint_exit_message() -> &'static str {
+    #[cfg(windows)]
+    if imp::low_integrity() {
+        return imp::restricted_launch();
+    }
+    tr(
+        "画图启动异常，请在「打开方式」中选择其它应用。",
+        "小畫家啟動異常，請在「開啟方式」中選擇其他應用程式。",
+        "Paint exited unexpectedly. Choose another app under Open with.",
+    )
 }
 
-/// Use the displayed BGRA frame (including unsaved rotations) for offline OCR.
+/// Use the original decoded BGRA frame for offline OCR.
 #[cfg(windows)]
 pub(crate) fn recognize_text(bgra: &[u8], width: u32, height: u32) -> Result<String, String> {
     use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
@@ -125,22 +156,15 @@ pub(crate) fn recognize_text(bgra: &[u8], width: u32, height: u32) -> Result<Str
 #[cfg(windows)]
 mod imp {
     use super::*;
-    use std::cell::RefCell;
     use std::ffi::c_void;
     use std::os::windows::ffi::OsStrExt;
     use std::path::PathBuf;
 
-    use windows::ApplicationModel::DataTransfer::{
-        DataPackage, DataRequestedEventArgs, DataTransferManager,
-    };
-    use windows::Storage::{IStorageItem, StorageFile};
-    use windows::Win32::Foundation::HWND;
-    use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
-    use windows::Win32::UI::Shell::IDataTransferManagerInterop;
-    use windows::core::{Error, HRESULT, HSTRING, Interface, Ref};
+    use windows::core::HSTRING;
     use windows_sys::Win32::UI::Shell::{
-        FO_DELETE, FOF_ALLOWUNDO, FOF_NOERRORUI, OAIF_ALLOW_REGISTRATION, OAIF_EXEC, OPENASINFO,
-        SHFILEOPSTRUCTW, SHFileOperationW, SHOpenWithDialog, ShellExecuteW,
+        FO_DELETE, FOF_ALLOWUNDO, FOF_NOERRORUI, ILCreateFromPathW, ILFree, OAIF_EXEC, OPENASINFO,
+        SEE_MASK_FLAG_NO_UI, SHELLEXECUTEINFOW, SHFILEOPSTRUCTW, SHFileOperationW,
+        SHOpenFolderAndSelectItems, SHOpenWithDialog, ShellExecuteExW,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
@@ -155,37 +179,193 @@ mod imp {
         ShellError::Failed(message.into())
     }
 
-    /// `ShellExecuteW` reports failure as a code that fits in a pointer's low bits.
-    fn execute(hwnd: isize, verb: &str, path: &Path) -> Result<(), i32> {
-        let verb = wide(std::path::Path::new(verb));
-        let file = wide(path);
-        let result = unsafe {
-            ShellExecuteW(
-                hwnd as *mut c_void,
-                verb.as_ptr(),
-                file.as_ptr(),
-                std::ptr::null(),
-                std::ptr::null(),
-                SW_SHOWNORMAL,
-            )
+    // A low-integrity build directory can also restrict the viewer and its
+    // children. Only diagnose on failure, never change the token or file ACL.
+    pub(super) fn low_integrity() -> bool {
+        use windows_sys::Win32::{
+            Foundation::CloseHandle,
+            Security::{
+                GetSidSubAuthority, GetTokenInformation, SECURITY_MAX_SID_SIZE,
+                TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenIntegrityLevel,
+            },
+            System::{
+                SystemServices::SECURITY_MANDATORY_MEDIUM_RID,
+                Threading::{GetCurrentProcess, OpenProcessToken},
+            },
         };
-        let code = result as isize;
-        if code <= 32 { Err(code as i32) } else { Ok(()) }
+
+        #[repr(C)]
+        struct Label {
+            header: TOKEN_MANDATORY_LABEL,
+            sid: [u8; SECURITY_MAX_SID_SIZE as usize],
+        }
+        let mut token = std::ptr::null_mut();
+        let mut label = std::mem::MaybeUninit::<Label>::uninit();
+        let mut len = 0;
+        unsafe {
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+                return false;
+            }
+            let ok = GetTokenInformation(
+                token,
+                TokenIntegrityLevel,
+                label.as_mut_ptr().cast(),
+                size_of::<Label>() as u32,
+                &mut len,
+            );
+            CloseHandle(token);
+            // Windows returns a mandatory SID (S-1-16-RID) inside the buffer.
+            ok != 0
+                && *GetSidSubAuthority((*label.as_ptr()).header.Label.Sid, 0)
+                    < SECURITY_MANDATORY_MEDIUM_RID as u32
+        }
     }
 
-    pub(super) fn edit_with(hwnd: isize, path: &Path) -> ShellResult {
-        execute(hwnd, "edit", path)
-            .or_else(|_| execute(hwnd, "open", path))
-            .map_err(|code| {
-                failed(format!(
-                    "{} ({code})",
-                    tr(
-                        "无法打开外部编辑器",
-                        "無法開啟外部編輯器",
-                        "Could not open an external editor"
-                    )
-                ))
+    pub(super) fn restricted_launch() -> &'static str {
+        tr(
+            "查看器运行受限。请安装应用，或将 ZIP 解压到普通用户目录后运行。",
+            "檢視器執行受限。請安裝應用程式，或將 ZIP 解壓縮到一般使用者資料夾後執行。",
+            "Viewer is running with low integrity. Install it or extract the ZIP into a regular user folder.",
+        )
+    }
+
+    fn launch_error(message: impl Into<String>) -> ShellError {
+        if low_integrity() {
+            failed(restricted_launch())
+        } else {
+            failed(message)
+        }
+    }
+
+    fn paint_command(path: &Path) -> std::process::Command {
+        // Use packaged Paint's alias or classic Paint. The default handler for
+        // an image may be the viewer itself.
+        let paint = std::env::var_os("LOCALAPPDATA")
+            .map(|dir| PathBuf::from(dir).join(r"Microsoft\WindowsApps\mspaint.exe"))
+            .filter(|alias| alias.symlink_metadata().is_ok())
+            .or_else(|| {
+                std::env::var_os("SystemRoot")
+                    .map(|dir| PathBuf::from(dir).join(r"System32\mspaint.exe"))
             })
+            .unwrap_or_else(|| PathBuf::from("mspaint.exe"));
+        let mut command = std::process::Command::new(paint);
+        command.arg(crate::catalog::display_path(path));
+        command
+    }
+
+    #[test]
+    fn paint_gets_the_original_filename_as_a_single_argument() {
+        let file = Path::new(r"\\?\D:\照片\夏天 & 冬天.png");
+        let command = paint_command(file);
+        assert!(Path::new(command.get_program()).ends_with("mspaint.exe"));
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            [std::ffi::OsStr::new(r"D:\照片\夏天 & 冬天.png")]
+        );
+    }
+
+    pub(super) fn edit(path: &Path) -> Result<Option<std::process::Child>, ShellError> {
+        paint_command(path).spawn().map(Some).map_err(|error| {
+            launch_error(format!(
+                "{} ({error})",
+                tr("无法启动画图", "無法啟動小畫家", "Could not start Paint")
+            ))
+        })
+    }
+
+    // Use Explorer's image class explicitly. A file extension's default "print"
+    // command could be missing (e.g. WebP) or send a job without confirmation.
+    fn photo_wizard_registered(class: windows_sys::Win32::System::Registry::HKEY) -> bool {
+        use windows_sys::Win32::System::Registry::{RRF_RT_REG_SZ, RegGetValueW};
+        use windows_sys::core::w;
+
+        let mut target = [0u16; 39];
+        let mut size = size_of_val(&target) as u32;
+        let status = unsafe {
+            RegGetValueW(
+                class,
+                w!(r"shell\print\DropTarget"),
+                w!("Clsid"),
+                RRF_RT_REG_SZ,
+                std::ptr::null_mut(),
+                target.as_mut_ptr().cast(),
+                &mut size,
+            )
+        };
+        status == 0 && is_photo_wizard(&target)
+    }
+
+    fn is_photo_wizard(target: &[u16]) -> bool {
+        // CLSID_PrintPhotosDropTarget, the Windows Photo Printing Wizard.
+        String::from_utf16_lossy(target.strip_suffix(&[0]).unwrap_or(target))
+            .eq_ignore_ascii_case("{60fd46de-f830-4894-a628-6fa81bc0190d}")
+    }
+
+    pub(super) fn print_image(path: &Path) -> ShellResult {
+        use windows_sys::Win32::{
+            Foundation::ERROR_CANCELLED,
+            System::Registry::{HKEY_CLASSES_ROOT, KEY_READ, RegCloseKey, RegOpenKeyExW},
+            UI::Shell::{SEE_MASK_ASYNCOK, SEE_MASK_CLASSKEY},
+        };
+        use windows_sys::core::w;
+
+        let unavailable = || {
+            launch_error(tr(
+                "无法使用 Windows「打印图片」向导。请在「打开方式」中选择系统照片应用。",
+                "無法使用 Windows「列印圖片」精靈。請在「開啟方式」中選擇系統相片應用程式。",
+                "Windows Print Pictures is unavailable. Open the image in Windows Photos instead.",
+            ))
+        };
+        let file = HSTRING::from(crate::catalog::display_path(path));
+        let mut class = std::ptr::null_mut();
+        let status = unsafe {
+            RegOpenKeyExW(
+                HKEY_CLASSES_ROOT,
+                w!(r"SystemFileAssociations\image"),
+                0,
+                KEY_READ,
+                &mut class,
+            )
+        };
+        if status != 0 {
+            return Err(unavailable());
+        }
+        // No owner, printer name, output handle or completion callback. The
+        // shell owns the wizard and any subsequent printing or cancellation.
+        let mut info = SHELLEXECUTEINFOW {
+            cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_CLASSKEY | SEE_MASK_ASYNCOK | SEE_MASK_FLAG_NO_UI,
+            hkeyClass: class,
+            lpVerb: w!("print"),
+            lpFile: file.as_ptr(),
+            nShow: SW_SHOWNORMAL,
+            ..Default::default()
+        };
+        let result = if !photo_wizard_registered(class) {
+            Err(unavailable())
+        } else if unsafe { ShellExecuteExW(&mut info) } == 0 {
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() == Some(ERROR_CANCELLED as i32) {
+                Err(ShellError::Cancelled)
+            } else {
+                Err(unavailable())
+            }
+        } else {
+            Ok(())
+        };
+        unsafe { RegCloseKey(class) };
+        result
+    }
+
+    #[test]
+    fn print_requires_the_windows_photo_wizard() {
+        let mut wizard: Vec<u16> = "{60FD46DE-F830-4894-A628-6FA81BC0190D}\0"
+            .encode_utf16()
+            .collect();
+        assert!(is_photo_wizard(&wizard));
+        wizard[1] = u16::from(b'0');
+        assert!(!is_photo_wizard(&wizard));
+        assert!(!is_photo_wizard(&[]));
     }
 
     pub(super) fn delete(hwnd: isize, path: &Path) -> ShellResult {
@@ -215,18 +395,18 @@ mod imp {
     }
 
     pub(super) fn open_with(hwnd: isize, path: &Path) -> ShellResult {
-        let file = wide(path);
+        let file = wide(Path::new(&crate::catalog::display_path(path)));
         let info = OPENASINFO {
             pcszFile: file.as_ptr(),
             pcszClass: std::ptr::null(),
-            oaifInFlags: OAIF_ALLOW_REGISTRATION | OAIF_EXEC,
+            oaifInFlags: OAIF_EXEC,
         };
         let code = unsafe { SHOpenWithDialog(hwnd as *mut c_void, &info) };
         if code < 0 {
             return Err(if code as u32 == E_CANCELLED {
                 ShellError::Cancelled
             } else {
-                failed(format!(
+                launch_error(format!(
                     "{} (0x{:08X})",
                     tr(
                         "无法打开「打开方式」对话框",
@@ -240,111 +420,77 @@ mod imp {
         Ok(())
     }
 
-    pub(super) fn reveal(hwnd: isize, path: &Path) -> ShellResult {
-        // `explorer /select,` opens the folder with the file highlighted.
-        let mut parameters = String::from("/select,");
-        parameters.push_str(&path.display().to_string());
-        let parameters: Vec<u16> = parameters.encode_utf16().chain(Some(0)).collect();
-        let explorer: Vec<u16> = "explorer".encode_utf16().chain(Some(0)).collect();
-        let result = unsafe {
-            ShellExecuteW(
-                hwnd as *mut c_void,
-                std::ptr::null(),
-                explorer.as_ptr(),
-                parameters.as_ptr(),
-                std::ptr::null(),
-                SW_SHOWNORMAL,
-            )
+    fn photos_uri(path: &Path) -> String {
+        use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
+        // The viewer itself may be the default image app. Target the registered
+        // Photos protocol and pass the entire filename as one query value.
+        let path = crate::catalog::display_path(path);
+        format!(
+            "ms-photos:viewer?fileName={}",
+            utf8_percent_encode(&path, NON_ALPHANUMERIC)
+        )
+    }
+
+    pub(super) fn photos(hwnd: isize, path: &Path) -> ShellResult {
+        let uri = HSTRING::from(photos_uri(path));
+        let mut info = SHELLEXECUTEINFOW {
+            cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_FLAG_NO_UI,
+            hwnd: hwnd as *mut c_void,
+            lpFile: uri.as_ptr(),
+            nShow: SW_SHOWNORMAL,
+            ..Default::default()
         };
-        if result as isize <= 32 {
-            return Err(failed(tr(
-                "无法在文件夹中显示",
-                "無法在資料夾中顯示",
-                "Could not reveal the image in its folder",
+        if unsafe { ShellExecuteExW(&mut info) } == 0 {
+            let error = std::io::Error::last_os_error();
+            return Err(launch_error(format!(
+                "{} ({error})",
+                tr(
+                    "无法打开系统「照片」，请检查是否已安装或选择其它应用。",
+                    "無法開啟系統「相片」，請檢查是否已安裝或選擇其他應用程式。",
+                    "Could not open Windows Photos. Check that it is installed or choose another app.",
+                )
             )));
         }
         Ok(())
     }
 
-    // WinRT objects are apartment-threaded and not `Send`, so the pending
-    // share state lives on the UI thread that creates it. The handler is
-    // registered once and answers every later request from the same slot.
-    thread_local! {
-        static SHARE_PATH: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
-        static SHARE_SESSION: RefCell<Option<ShareSession>> = const { RefCell::new(None) };
+    #[test]
+    fn photos_gets_one_encoded_absolute_filename() {
+        for (source, expected) in [
+            (r"\\?\D:\图片\a & b+#%1.png", r"D:\图片\a & b+#%1.png"),
+            (r"\\?\UNC\host\share\照片.jpg", r"\\host\share\照片.jpg"),
+        ] {
+            let uri = photos_uri(Path::new(source));
+            let arg = uri.strip_prefix("ms-photos:viewer?fileName=").unwrap();
+            assert!(!arg.contains([' ', '&', '+', '#', '?']));
+            assert_eq!(
+                percent_encoding::percent_decode_str(arg)
+                    .decode_utf8()
+                    .unwrap(),
+                expected
+            );
+        }
     }
 
-    struct ShareSession {
-        _manager: DataTransferManager,
-        _token: i64,
-    }
-
-    pub(super) fn share(hwnd: isize, path: &Path) -> ShellResult {
-        const SHARE_FAILED: (&str, &str, &str) = (
-            "无法打开系统分享",
-            "無法開啟系統分享",
-            "Could not open the system share dialog",
-        );
-
-        // The app may run without an initialized COM apartment on this thread.
-        let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
-        SHARE_PATH.with(|slot| *slot.borrow_mut() = Some(path.to_owned()));
-
-        let interop: IDataTransferManagerInterop =
-            windows::core::factory::<DataTransferManager, _>().map_err(|error| {
-                failed(format!(
-                    "{}: {error}",
-                    tr(SHARE_FAILED.0, SHARE_FAILED.1, SHARE_FAILED.2)
-                ))
-            })?;
-        let owner = HWND(hwnd as *mut c_void);
-
-        SHARE_SESSION
-            .with(|session| -> windows::core::Result<()> {
-                let mut session = session.borrow_mut();
-                if session.is_none() {
-                    let manager: DataTransferManager = unsafe { interop.GetForWindow(owner) }?;
-                    let handler = windows::Foundation::TypedEventHandler::new(on_data_requested);
-                    let token = manager.DataRequested(&handler)?;
-                    *session = Some(ShareSession {
-                        _manager: manager,
-                        _token: token,
-                    });
+    pub(super) fn reveal(path: &Path) -> ShellResult {
+        // Passing the file's item ID selects it without parsing Explorer switches.
+        let file = HSTRING::from(crate::catalog::display_path(path));
+        unsafe {
+            let item = ILCreateFromPathW(file.as_ptr());
+            if !item.is_null() {
+                let result = SHOpenFolderAndSelectItems(item, 0, std::ptr::null(), 0);
+                ILFree(item);
+                if result >= 0 {
+                    return Ok(());
                 }
-                Ok(())
-            })
-            .map_err(|error| {
-                failed(format!(
-                    "{}: {error}",
-                    tr(SHARE_FAILED.0, SHARE_FAILED.1, SHARE_FAILED.2)
-                ))
-            })?;
-
-        unsafe { interop.ShowShareUIForWindow(owner) }.map_err(|error| {
-            failed(format!(
-                "{}: {error}",
-                tr(SHARE_FAILED.0, SHARE_FAILED.1, SHARE_FAILED.2)
-            ))
-        })
-    }
-
-    fn on_data_requested(
-        _sender: Ref<DataTransferManager>,
-        args: Ref<DataRequestedEventArgs>,
-    ) -> windows::core::Result<()> {
-        let request = args.ok()?.Request()?;
-        let package = DataPackage::new()?;
-        let path = SHARE_PATH
-            .with(|slot| slot.borrow().clone())
-            .ok_or_else(|| Error::new(HRESULT(0x8000_4005u32 as i32), "no image to share"))?;
-        let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(path.as_os_str()))?.join()?;
-        let item: IStorageItem = file.cast()?;
-        // `Type::Default` for an interface is `Option<Self>`, which is what
-        // `IIterable`'s `From<Vec<_>>` collects.
-        let items: windows_collections::IIterable<IStorageItem> = vec![Some(item)].into();
-        package.SetStorageItems(&items, true)?;
-        request.SetData(&package)?;
-        Ok(())
+            }
+        }
+        Err(launch_error(tr(
+            "无法在文件夹中显示",
+            "無法在資料夾中顯示",
+            "Could not reveal the image in its folder",
+        )))
     }
 }
 
@@ -365,23 +511,19 @@ mod imp {
             .map(|_| ())
     }
 
-    pub(super) fn edit_with(_hwnd: isize, path: &Path) -> ShellResult {
-        open(path)
+    pub(super) fn edit(path: &Path) -> Result<Option<std::process::Child>, ShellError> {
+        open(path).map(|_| None)
     }
 
     pub(super) fn delete(_hwnd: isize, path: &Path) -> ShellResult {
         std::fs::remove_file(path).map_err(|error| ShellError::Failed(error.to_string()))
     }
 
-    pub(super) fn share(_hwnd: isize, _path: &Path) -> ShellResult {
-        Err(ShellError::Unsupported)
-    }
-
     pub(super) fn open_with(_hwnd: isize, _path: &Path) -> ShellResult {
         Err(ShellError::Unsupported)
     }
 
-    pub(super) fn reveal(_hwnd: isize, path: &Path) -> ShellResult {
+    pub(super) fn reveal(path: &Path) -> ShellResult {
         open(path.parent().unwrap_or(path))
     }
 }

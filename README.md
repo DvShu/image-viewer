@@ -20,8 +20,11 @@ The installer adds Image Viewer to **Open with** without changing your default a
 ## Using Image Viewer
 
 - Select **Open** or **… → Open image**, drop an image onto the viewer, or pass its path on the command line.
-- The title bar shows the filename in the center. Use the controls on the left to edit, rotate, delete, copy or share. Select **Open with** on the right to choose another app.
-- An asterisk marks unsaved rotations. Use **… → Save** or **Revert**. Saving re-encodes the current still image and overwrites the original, which can discard animation, other pages, or metadata.
+- The title bar shows the filename in the center. On Windows, the controls on the left are **Edit**, **Rotate**, **Delete**, **Print** and **More**. Use **…** to copy the file or its path.
+- **Print** or `Ctrl+P` passes the original file path to the Windows **Print Pictures** wizard. Windows handles preview, layout, printing and cancellation. Rotating or zooming in the viewer has no effect on the printed image. If the wizard is unavailable, use **Open with** to open the file in Windows Photos and print from there.
+- On Windows, **Open with** offers three choices. **File Explorer** selects the original file in its folder, **Windows Photos** opens it in the registered Photos app, and **Other apps** opens the Windows app picker.
+- **Rotate** turns the preview 90° clockwise without changing the file. Switching images or reopening a file resets the rotation.
+- On Windows, **Edit** opens the original file directly in Paint. After saving the same file in Paint or an app selected via **Open with**, switch back to see your changes with the preview rotation preserved.
 - The left side of the bottom bar shows the file format, dimensions and size alongside thumbnails and slideshow controls. The slideshow advances every three seconds. The center offers file information and local text recognition on Windows. The right side controls fit, actual size, zoom presets, the zoom slider and fullscreen. Narrow windows hide the file size.
 - Browse images in the same folder in filename order. The viewer does not wrap at either end.
 - A checkerboard background makes transparent and semi-transparent areas visible without modifying the image.
@@ -30,6 +33,7 @@ The installer adds Image Viewer to **Open with** without changing your default a
 | Action | Shortcut |
 | --- | --- |
 | Open image | `Ctrl+O` (`⌘O` on macOS) |
+| Print image (Windows) | `Ctrl+P` |
 | Previous / next image | `←` / `→` |
 | Zoom out / in | `-` / `+` (1%–800%) |
 | Fit to window / 100% | `0` / `1` |
@@ -49,6 +53,8 @@ On Windows, use **Rust 1.100 or later** with the MSVC toolchain and install the 
 cargo run --locked
 cargo run --locked -- "D:\Pictures\example.png"
 ```
+
+On Windows, running a build from a low-integrity directory can prevent Paint and other apps from starting. Extract the portable ZIP into a regular user folder or run `cargo run --locked --target-dir "$env:LOCALAPPDATA\ImageViewer\target"` from a normal terminal. No administrator privileges are needed.
 
 ```powershell
 cargo fmt --all -- --check

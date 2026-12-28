@@ -17,13 +17,16 @@ fn fit_scale(view: Size<Pixels>, dpi: f32, strip: bool, width: u32, height: u32)
 impl Viewer {
     pub(super) fn image_scale(&self, window: &Window, strip: bool) -> f32 {
         match (&self.display, self.zoom) {
-            (DisplayState::Ready(picture), Zoom::Fit) => fit_scale(
-                window.viewport_size(),
-                window.scale_factor(),
-                strip,
-                picture.width,
-                picture.height,
-            ),
+            (DisplayState::Ready(source), Zoom::Fit) => {
+                let picture = self.rotated.as_ref().unwrap_or(source);
+                fit_scale(
+                    window.viewport_size(),
+                    window.scale_factor(),
+                    strip,
+                    picture.width,
+                    picture.height,
+                )
+            }
             (_, Zoom::Percent(level)) => f32::from(level) / 100.,
             _ => 1.,
         }

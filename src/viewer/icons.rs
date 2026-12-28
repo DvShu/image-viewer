@@ -11,7 +11,6 @@ macro_rules! bundled {
 }
 
 bundled!(edit, "image-edit.svg");
-bundled!(share, "share.svg");
 bundled!(trash, "trash.svg");
 
 macro_rules! glyph {
@@ -27,8 +26,16 @@ macro_rules! glyph {
 }
 
 glyph!(
+    photos,
+    r#"<rect x="2" y="3" width="16" height="14" rx="2"/><circle cx="7" cy="7.5" r="1.5"/><path d="m2 14 4-3 3 2 4.5-5 4.5 4.5"/>"#
+);
+glyph!(
     rotate,
     r#"<path d="M16.5 2v5h-5M16.5 7a7.3 7.3 0 1 0 .6 5"/>"#
+);
+glyph!(
+    printer,
+    r#"<path d="M5 6V2h10v4M5 14H3a1.5 1.5 0 0 1-1.5-1.5v-5A1.5 1.5 0 0 1 3 6h14a1.5 1.5 0 0 1 1.5 1.5v5A1.5 1.5 0 0 1 17 14h-2M5 11h10v7H5zM14.5 8.5H16"/>"#
 );
 glyph!(
     copy,

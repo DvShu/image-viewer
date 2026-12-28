@@ -9,7 +9,7 @@ Please keep this notice and the `licenses` directory with redistributions.
 ## Icons / 图标
 
 The app uses [Lucide](https://lucide.dev/license) icons through GPUI Kit Assets.
-The local `share.svg` and `trash.svg` use Lucide paths with adjusted stroke widths.
+The local `trash.svg` uses Lucide paths with an adjusted stroke width.
 Lucide includes icons derived from [Feather](https://github.com/feathericons/feather).
 The [complete upstream notice](licenses/LICENSE-LUCIDE.txt) lists the affected icons
 and includes both permission notices.
@@ -17,7 +17,7 @@ and includes both permission notices.
 - Lucide Icons and Contributors, copyright © 2026, ISC
 - Cole Bemis, copyright © 2013–present, MIT for the Feather-derived icons
 
-工具栏和组件使用了 Lucide 图标。其中分享和删除图标调整了描边宽度。源自 Feather 的图标及相应署名详见[图标许可原文](licenses/LICENSE-LUCIDE.txt)。
+工具栏和组件使用了 Lucide 图标。其中删除图标调整了描边宽度。源自 Feather 的图标及相应署名详见[图标许可原文](licenses/LICENSE-LUCIDE.txt)。
 
 ## Rust dependencies / Rust 依赖
 

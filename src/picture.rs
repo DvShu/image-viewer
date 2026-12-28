@@ -1,11 +1,28 @@
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
+    time::SystemTime,
 };
 
 use gpui_kit::{App, Asset, RenderImage};
 use image::{DynamicImage, Frame, ImageDecoder, ImageError, ImageReader, Limits, RgbaImage};
 use smallvec::smallvec;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FileStamp {
+    pub(crate) bytes: u64,
+    modified: SystemTime,
+}
+
+impl FileStamp {
+    pub(crate) fn read(path: &Path) -> Option<Self> {
+        let metadata = path.metadata().ok()?;
+        Some(Self {
+            bytes: metadata.len(),
+            modified: metadata.modified().ok()?,
+        })
+    }
+}
 
 pub(crate) struct Picture {
     pub(crate) image: Arc<RenderImage>,
@@ -14,28 +31,23 @@ pub(crate) struct Picture {
 }
 
 impl Picture {
-    /// Rotate 90° clockwise, returning a new picture.
-    pub(crate) fn rotate_cw(&self) -> Picture {
-        from_rgba(image::imageops::rotate90(&self.rgba()))
-    }
-
-    /// Write the current pixels back to `path`, re-encoding for its extension.
-    pub(crate) fn save(&self, path: &Path) -> Result<(), ImageError> {
-        DynamicImage::ImageRgba8(self.rgba()).save(path)
-    }
-
-    /// Rebuild the RGBA buffer the decoder produced; GPUI holds it as BGRA.
-    fn rgba(&self) -> RgbaImage {
-        let mut buffer = self
+    /// GPUI displays raster images without a rotation transform. Build a temporary
+    /// preview directly from the borrowed BGRA pixels, keeping the source intact.
+    pub(crate) fn rotated_preview(&self, turns: u8) -> Option<Picture> {
+        let bytes = self
             .image
             .as_bytes(0)
-            .expect("decoded pictures always have one frame")
-            .to_vec();
-        for pixel in buffer.chunks_exact_mut(4) {
-            pixel.swap(0, 2);
-        }
-        RgbaImage::from_raw(self.width, self.height, buffer)
-            .expect("the frame buffer matches the decoded dimensions")
+            .expect("a decoded picture has a frame");
+        let pixels =
+            image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(self.width, self.height, bytes)
+                .expect("the frame buffer matches the decoded dimensions");
+        let rotated = match turns % 4 {
+            1 => image::imageops::rotate90(&pixels),
+            2 => image::imageops::rotate180(&pixels),
+            3 => image::imageops::rotate270(&pixels),
+            _ => return None,
+        };
+        Some(from_bgra(rotated))
     }
 }
 
@@ -80,8 +92,12 @@ fn read_image(path: &Path) -> Result<DynamicImage, ImageError> {
 }
 
 fn from_rgba(mut buffer: RgbaImage) -> Picture {
-    let (width, height) = buffer.dimensions();
     to_bgra(&mut buffer);
+    from_bgra(buffer)
+}
+
+fn from_bgra(buffer: RgbaImage) -> Picture {
+    let (width, height) = buffer.dimensions();
     let frames: smallvec::SmallVec<[Frame; 1]> = smallvec![Frame::new(buffer)];
     Picture {
         image: Arc::new(RenderImage::new(frames)),
@@ -108,18 +124,63 @@ mod tests {
         assert_eq!(image.into_raw(), [0x56, 0x34, 0x12, 0x78]);
     }
 
-    #[::core::prelude::v1::test]
-    fn rotation_swaps_dimensions_and_moves_the_top_row_to_the_right_edge() {
-        // Two pixels wide, one tall: [red, blue] becomes a column with red on top.
-        let source = RgbaImage::from_raw(2, 1, vec![255, 0, 0, 255, 0, 0, 255, 255]).unwrap();
-        let picture = from_rgba(source);
-        assert_eq!((picture.width, picture.height), (2, 1));
+    #[test]
+    fn rotation_only_rearranges_preview_pixels() {
+        // Three distinct BGRA pixels, including partial transparency.
+        let a = [42, 10, 32, 0];
+        let b = [85, 21, 56, 128];
+        let c = [90, 88, 65, 255];
+        let original = [a, b, c].concat();
+        let picture = from_bgra(RgbaImage::from_raw(3, 1, original.clone()).unwrap());
 
-        let rotated = picture.rotate_cw();
-        assert_eq!((rotated.width, rotated.height), (1, 2));
-        assert_eq!(
-            rotated.rgba().into_raw(),
-            vec![255, 0, 0, 255, 0, 0, 255, 255]
-        );
+        for (turns, size, expected) in [
+            (1, (1, 3), [a, b, c]),
+            (2, (3, 1), [c, b, a]),
+            (3, (1, 3), [c, b, a]),
+        ] {
+            let preview = picture.rotated_preview(turns).unwrap();
+            assert_eq!((preview.width, preview.height), size);
+            assert_eq!(preview.image.as_bytes(0).unwrap(), expected.concat());
+            assert_eq!((picture.width, picture.height), (3, 1));
+            assert_eq!(picture.image.as_bytes(0).unwrap(), original);
+        }
+        assert!(picture.rotated_preview(0).is_none());
+        assert!(picture.rotated_preview(4).is_none());
+    }
+
+    #[test]
+    fn preview_rotation_leaves_the_file_unchanged_and_uses_fresh_edits() {
+        let nonce = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path =
+            std::env::temp_dir().join(format!("画图 test {}-{nonce}.bmp", std::process::id()));
+        let mut pixels = RgbaImage::new(3, 2);
+        pixels.save(&path).unwrap();
+        let before = FileStamp::read(&path).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let source = decode(&path).unwrap();
+        let preview = source.rotated_preview(1).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert_eq!(FileStamp::read(&path), Some(before));
+
+        // Simulate a same-size edit made by Paint.
+        pixels.put_pixel(0, 1, image::Rgba([5, 10, 15, 255]));
+        pixels.save(&path).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(before.modified + std::time::Duration::from_secs(5))
+            .unwrap();
+        let edited = FileStamp::read(&path).unwrap();
+        assert_eq!(edited.bytes, before.bytes);
+        assert_ne!(edited, before);
+        let refreshed = decode(&path).unwrap().rotated_preview(1).unwrap();
+        assert_ne!(refreshed.image.as_bytes(0), preview.image.as_bytes(0));
+        assert_eq!((refreshed.width, refreshed.height), (2, 3));
+        assert_eq!(FileStamp::read(&path), Some(edited));
+        std::fs::remove_file(path).unwrap();
     }
 }

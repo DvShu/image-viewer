@@ -1,2 +1,34 @@
+#pragma code_page(65001)
+
 // GPUI loads the window icon from resource ID 1.
 1 ICON "assets/logo.ico"
+
+// Explorer and Task Manager use FileDescription/ProductName for the friendly
+// process name instead of the Cargo package name (image-viewer).
+1 VERSIONINFO
+FILEVERSION APP_VERSION_NUM
+PRODUCTVERSION APP_VERSION_NUM
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x4L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "080404B0"
+        BEGIN
+            VALUE "CompanyName", "DvShu\0"
+            VALUE "FileDescription", "图片查看器\0"
+            VALUE "FileVersion", APP_VERSION_STR
+            VALUE "InternalName", "图片查看器\0"
+            VALUE "OriginalFilename", "image-viewer.exe\0"
+            VALUE "ProductName", "图片查看器\0"
+            VALUE "ProductVersion", APP_VERSION_STR
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0804, 1200
+    END
+END
